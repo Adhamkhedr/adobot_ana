@@ -1,0 +1,5 @@
+FastAPI
+httpx
+streamlit
+python-dotenv
+uvicorn[standard]
