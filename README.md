@@ -63,7 +63,7 @@ Run the FastAPI server:
 
 
 uvicorn main:app --reload
-Usage
+
 Start the API at:
 http://localhost:8000/docs
 
@@ -93,15 +93,15 @@ Ask natural language questions using the API.
 - What are the high priority stories?
 - Are there any unassigned high-priority stories?
 
-```
 ---
-##  Next Steps
+
+## Next Steps
 - Add a Streamlit frontend for interactive UI  
 - Integrate more ADO endpoints (commits, pipelines, etc.)  
 - Deploy on Azure App Service / Docker  
 
 ---
 
-##  Contributors
+## Contributors
 - **Adham Khedr** — Developer, integration  
-- **Mentor:** Bassel Mahrousseh 
+- **Mentor:** Bassel Mahrousseh  
