@@ -66,7 +66,7 @@ uvicorn main:app --reload
 Usage
 Start the API at:
 http://localhost:8000/docs
-
+```
 Ask natural language questions using the API.
 
 Sample Questions to Try
@@ -99,7 +99,7 @@ Priorities
 What are the high priority stories?
 
 Are there any unassigned high-priority stories?
-
+```
 Next Steps
 Add a Streamlit frontend for interactive UI
 
