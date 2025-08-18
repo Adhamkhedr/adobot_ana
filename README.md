@@ -26,6 +26,7 @@ Built with FastAPI and integrates GPT to perform function calling and query ADO 
 ---
 
 ## Project Structure
+```
 ado-bot/
 │── main.py # FastAPI entrypoint
 │── tool_handlers.py # Functions mapped to GPT tool calls
@@ -35,40 +36,32 @@ ado-bot/
 │── requirements.txt # Dependencies
 │── .gitignore # Git ignore rules
 │── README.md # Project documentation
+```
 
-yaml
-Copy
-Edit
 
 ---
 
 ## Setup & Installation
 
 Clone the repo:
-```bash
+```
 git clone https://github.com/<your-username>/ADO-ChatBot.git
 cd ADO-ChatBot
 Create a virtual environment & install dependencies:
 
-bash
-Copy
-Edit
+
 python -m venv venv
 source venv/bin/activate   # on macOS/Linux
 venv\Scripts\activate      # on Windows
 pip install -r requirements.txt
 Create a .env file:
 
-env
-Copy
-Edit
+
 ADO_BASE=https://dev.azure.com/<your-org>
 ADO_PAT=<your-personal-access-token>
 Run the FastAPI server:
 
-bash
-Copy
-Edit
+
 uvicorn main:app --reload
 Usage
 Start the API at:
