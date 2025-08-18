@@ -66,48 +66,41 @@ uvicorn main:app --reload
 Usage
 Start the API at:
 http://localhost:8000/docs
-```
+
 Ask natural language questions using the API.
 
-Sample Questions to Try
-Velocity & Progress
-What is the current velocity in Sprint 1 for each team?
+---
 
-What is the current velocity in Sprint 2 for each team?
+##  Sample Questions to Try
+### Velocity & Progress
+- What is the current velocity in Sprint 1 for each team?
+- What is the current velocity in Sprint 2 for each team?
+- Show me the velocity trend across sprints
+- How many story points have been completed vs committed for Sprint 1?
 
-Show me the velocity trend across sprints
+### Sprint & Feature Status
+- What is the current status of Sprint 1?
+- What is the current status of Sprint 2?
+- When is feature *Integrate PayPal SDK* expected to be completed?
 
-How many story points have been completed vs committed for Sprint 1?
+### Issues & Assignments
+- Show me all blocked issues
+- Show me all issues tagged **UI**
+- Who is assigned to the issues tagged **backend**?
+- How many work items are assigned to **Adhamkhedr** in Sprint 1?
 
-Sprint & Feature Status
-What is the current status of Sprint 1?
+### Priorities
+- What are the high priority stories?
+- Are there any unassigned high-priority stories?
+---
 
-What is the current status of Sprint 2?
+##  Next Steps
+- Add a Streamlit frontend for interactive UI  
+- Integrate more ADO endpoints (commits, pipelines, etc.)  
+- Deploy on Azure App Service / Docker  
 
-When is feature Integrate PayPal SDK expected to be completed?
+---
 
-Issues & Assignments
-Show me all blocked issues
-
-Show me all issues tagged UI
-
-Who is assigned to the issues tagged backend?
-
-How many work items are assigned to Adhamkhedr in Sprint 1?
-
-Priorities
-What are the high priority stories?
-
-Are there any unassigned high-priority stories?
-```
-Next Steps
-Add a Streamlit frontend for interactive UI
-
-Integrate more ADO endpoints (commits, pipelines, etc.)
-
-Deploy on Azure App Service / Docker
-
-Contributors
-Adham Khedr — Developer, integration
-
-Mentor: Bassel Mahrousseh
+##  Contributors
+- **Adham Khedr** — Developer, integration  
+- **Mentor:** Bassel Mahrousseh 
