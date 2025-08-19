@@ -1,5 +1,6 @@
 FastAPI
 httpx
-streamlit
 python-dotenv
 uvicorn[standard]
+streamlit==1.36.0
+requests>=2.32.0

@@ -2,6 +2,7 @@
 import os, base64, json, re
 import httpx
 from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
 from dotenv import load_dotenv
 
 from tools_schema import TOOLS
@@ -373,14 +374,15 @@ Output rules:
 """.format(project=ADO_PROJECT)
 
 app = FastAPI(title="ADO Chatbot — Phase 2")
-
+class ChatRequest(BaseModel):
+    user_message: str
 # ---------- Health ----------
 @app.get("/health")
 def health():
     return {"ok": True}
 
 @app.get("/debug/carryover")
-async def debug_carryover(iteration_from: str, iteration_to: str, mode: str = "at_cutoff", team: str | None = None):
+async def debug_carryover(iteration_from: str, iteration_to: str, mode: str = "auto", team: str | None = None):
     return await carried_over_between_sprints(iteration_from, iteration_to, team=team, mode=mode)
 
 # ---------- Phase 1 endpoint ----------
@@ -395,13 +397,14 @@ async def list_projects():
 
 # ---------- Phase 2: Chat with tools ----------
 @app.post("/chat")
-async def chat(user_message: str):
+async def chat(req: ChatRequest):
+    user_message = req.user_message
     if not (OPENAI_ENDPOINT and OPENAI_DEPLOYMENT_NAME and OPENAI_API_KEY):
         raise HTTPException(500, "Chat not configured. Set OPENAI_ENDPOINT, OPENAI_DEPLOYMENT_NAME, OPENAI_API_KEY.")
     if not ADO_PROJECT:
         raise HTTPException(500, "Missing ADO_PROJECT in .env for WIQL queries.")
 
-       # 0) Heuristic shortcut for tag queries — IMMEDIATE, ADO-backed results (no LLM fabrication)
+    # 0) Heuristic shortcut for tag queries — IMMEDIATE, ADO-backed results (no LLM fabrication)
     q_raw = (user_message or "")
     q_norm = normalize_terms(q_raw).lower()
 
@@ -452,7 +455,7 @@ async def chat(user_message: str):
         except Exception as e:
             return {"answer": f"Fetching items by tag failed: {e}"}
 
-    # --- END NEW
+# --- END NEW
 # --- Heuristic: "blockers by team" (requires a real iteration; never @current)
     if ("blocker" in q_norm or "blocked" in q_norm) and ("by team" in q_norm or "per team" in q_norm):
         try:
