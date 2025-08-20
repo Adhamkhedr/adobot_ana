@@ -1353,8 +1353,6 @@ async def stories_per_developer_in_iteration(iteration: str, team: Optional[str]
 
 # --- Scrum masters / hygiene ---
 # in tool_handlers.py (inside stories_not_updated_since)
-import re
-import httpx
 
 ASYNC_TIMEOUT = 30
 
@@ -1767,7 +1765,7 @@ async def recent_high_priority_bugs(days: int = 7, team: Optional[str] = None):
     for it in items:
         f = it.get("fields", {})
         out.append({
-            "id": it.get("id"),
+            "id": f.get("System.Id"),                  
             "title": f.get("System.Title"),
             "priority": f.get("Microsoft.VSTS.Common.Priority"),
             "state": f.get("System.State"),
