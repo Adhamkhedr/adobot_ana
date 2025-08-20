@@ -3,7 +3,6 @@ from datetime import datetime, timedelta
 import os, base64
 import httpx
 import re
-import asyncio
 from ado_client import ADOClient
 from field_map import FIELD_MAP, labels_for
 
@@ -34,10 +33,6 @@ def _float(val):
 def _q(val: str) -> str:
     """Escape single quotes for WIQL string literals."""
     return (val or "").replace("'", "''")
-
-def _canon(s: str) -> str:
-    """Lower & strip all non-alphanum so 'Release 1' == 'release1'."""
-    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def _has_tag(tags_field: Optional[str], wanted: str) -> bool:
     """
@@ -127,20 +122,6 @@ async def _list_iterations(iteration_prefix: Optional[str] = None, depth: int = 
     # deterministic order: by path
     return sorted(leaves)
 
-
-
-async def _field_exists(refname: str) -> bool:
-    ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
-    ADO_PAT  = os.environ["ADO_PAT"]
-    token = ":" + ADO_PAT
-    headers = {
-        "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
-        "Content-Type": "application/json",
-    }
-    async with httpx.AsyncClient(timeout=20, headers=headers) as http:
-        r = await http.get(f"{ADO_BASE}/_apis/wit/fields/{refname}", params={"api-version": "7.0"})
-    return r.status_code == 200
-
 # --- Assigned items / stories ------------------------------------------
 async def assigned_work_items(iteration: str,
                               assignee: Optional[str] = None,
@@ -219,13 +200,13 @@ def _normalize_iter_text(s: str) -> str:
 
 async def _resolve_iteration(iteration: str) -> str:
     """
-    Resolve user input like 'Sprint 1', 'Release1\\Sprint1', or a full path
-    to the canonical full IterationPath in ADO (e.g., 'Chatbot\\Release 1\\Sprint 1').
+    Resolve user input like 'Sprint 1', 'Release1\\Sprint 1', or a full path
+    to the canonical full IterationPath in ADO (e.g., 'Chatbot\\Release1\\Sprint 1').
 
-    Preference when multiple nodes share the same leaf name:
-      1) the one ACTIVE now (startDate <= now <= finishDate)
-      2) else the one with the latest finishDate
-      3) else first by path order
+    When multiple nodes share the same leaf name:
+      1) Prefer the one ACTIVE now (startDate <= now <= finishDate).
+      2) Else prefer the one with the latest finishDate.
+      3) Else fall back to first match by path order.
     """
     q = _normalize_iter_text(iteration)
     if not q:
@@ -257,19 +238,14 @@ async def _resolve_iteration(iteration: str) -> str:
         if not node:
             return
         nodes.append({
-            "name":   (node.get("name") or "").strip(),
-            "path":   (node.get("path") or "").strip(),
-            "start":  ((node.get("attributes") or {}).get("startDate") or "").strip() or None,
+            "name": (node.get("name") or "").strip(),
+            "path": (node.get("path") or "").strip(),
+            "start": ((node.get("attributes") or {}).get("startDate") or "").strip() or None,
             "finish": ((node.get("attributes") or {}).get("finishDate") or "").strip() or None,
         })
         for c in node.get("children") or []:
             walk(c)
     walk(tree)
-
-    # precompute canonical forms
-    for n in nodes:
-        n["name_canon"] = _canon(n["name"])
-        n["path_canon"] = _canon(n["path"])
 
     def _parse_iso_maybe_z(s: str | None):
         try:
@@ -282,7 +258,9 @@ async def _resolve_iteration(iteration: str) -> str:
         except Exception:
             return None
 
+    q_lower = q.lower()
     now = datetime.utcnow()
+
     def pick_best(candidates):
         if not candidates:
             return None
@@ -296,27 +274,21 @@ async def _resolve_iteration(iteration: str) -> str:
         candidates.sort(key=lambda n: (_parse_iso_maybe_z(n["finish"]) or datetime.min), reverse=True)
         return candidates[0]["path"]
 
-    q_lower  = q.lower()
-    q_canon  = _canon(q)
-
-    # If query looks like a path, try exact/endswith/canonical
+    # If query looks like a path
     if "\\" in q:
-        # exact case-insensitive
         for n in nodes:
             if n["path"].lower() == q_lower:
                 return n["path"]
-        # endswith (path tail)
         for n in nodes:
             if n["path"].lower().endswith(q_lower):
                 return n["path"]
-        # canonical equality on full path or tail
-        tail_canon = _canon(q.split("\\")[-1])
-        same_tail = [n for n in nodes if n["name_canon"] == tail_canon]
-        best = pick_best(same_tail)
+        tail = q_lower.split("\\")[-1]
+        same_name = [n for n in nodes if (n["name"] or "").lower() == tail]
+        best = pick_best(same_name)
         return best or _clean_iter_path(q)
 
-    # Short name like "Sprint 2" or "sprint2"
-    exact = [n for n in nodes if n["name"].lower() == q_lower]
+    # Short name like "Sprint 2"
+    exact = [n for n in nodes if (n["name"] or "").lower() == q_lower]
     best = pick_best(exact)
     if best:
         return best
@@ -326,19 +298,12 @@ async def _resolve_iteration(iteration: str) -> str:
     if best:
         return best
 
-    # canonical: "release1" should match "Release 1"
-    exact_canon = [n for n in nodes if n["name_canon"] == q_canon]
-    best = pick_best(exact_canon)
-    if best:
-        return best
-
-    contains_canon = [n for n in nodes if q_canon in n["name_canon"]]
-    best = pick_best(contains_canon)
+    contains = [n for n in nodes if q_lower in (n["name"] or "").lower()]
+    best = pick_best(contains)
     if best:
         return best
 
     return _clean_iter_path(q)
-
 
 
 async def _get_iteration_node_by_path(iteration_like: str) -> Optional[dict]:
@@ -379,12 +344,11 @@ async def _get_iteration_node_by_path(iteration_like: str) -> Optional[dict]:
 
     return walk(tree)
 
-
 async def carried_over_between_sprints(
     iteration_from: str,
     iteration_to: str,
     team: Optional[str] = None,
-    mode: Optional[str] = "auto",   # "auto" | "strict" | "loose"
+    mode: Optional[str] = "auto",   # <— NEW: "auto" | "strict" | "loose"
 ):
     """
     Carry-over = items currently in iteration_to that, at/before the end of iteration_from,
@@ -394,7 +358,6 @@ async def carried_over_between_sprints(
       - "strict": only the ASOF-based definition (no fallback)
       - "loose" : ignore ASOF; show items now in 'to' that were EVER in 'from'
       - "auto"  : try strict first, fall back to loose if strict is empty
-
     Set env ADO_DEBUG_CARRYOVER=1 to attach a 'debug' object in the response.
     """
     DEBUG = os.getenv("ADO_DEBUG_CARRYOVER", "0") == "1"
@@ -402,8 +365,7 @@ async def carried_over_between_sprints(
     prefer_strict = (m in ("auto", "strict"))
     allow_fallback = (m in ("auto", "loose"))
 
-    project = os.environ["ADO_PROJECT"]
-    ado = ADOClient()
+    project = os.environ["ADO_PROJECT"]; ado = ADOClient()
 
     # ---- resolve nodes and compute an end-of-day snapshot for "from" ----
     node_from = await _get_iteration_node_by_path(iteration_from)
@@ -411,7 +373,7 @@ async def carried_over_between_sprints(
         return {"items": [], "summary": f"Iteration not found: {iteration_from}"}
     node_to = await _get_iteration_node_by_path(iteration_to)
 
-    def _parse_iso_maybe_z(s: str | None):
+    def _parse_iso_maybe_z(s: str):
         try:
             s = (s or "").strip()
             if not s:
@@ -424,16 +386,14 @@ async def carried_over_between_sprints(
 
     finish_raw = ((node_from.get("attributes") or {}).get("finishDate") or "").strip()
     dt = _parse_iso_maybe_z(finish_raw)
-    # If the finish time is exactly 00:00:00, treat cutoff as end-of-day
     if dt and dt.time() == datetime.min.time():
+        # if exactly 00:00:00, push to 23:59:59 that same day
         dt = dt + timedelta(days=1) - timedelta(seconds=1)
-
-    from_asof_dt = dt or datetime.utcnow()
-    from_asof_iso = from_asof_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    from_asof = (dt.strftime("%Y-%m-%dT%H:%M:%SZ") if dt
+                 else datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"))
 
     it_from_path = await _resolve_iteration(iteration_from)
     it_to_path   = await _resolve_iteration(iteration_to)
-    it_from_lower = it_from_path.lower()
 
     # ---- step 1: pull ALL story items currently in 'to' ----
     types_csv = ",".join([f"'{t}'" for t in _STORY_TYPES])
@@ -445,26 +405,20 @@ async def carried_over_between_sprints(
     """
     if team:
         wiql_to += f" AND [System.AreaPath] UNDER '{_q(team)}'"
-
     ids_now = await ado.wiql(project, wiql_to)
 
     if DEBUG:
         print("[carryover] it_from:", it_from_path)
         print("[carryover] it_to  :", it_to_path)
-        print("[carryover] ASOF   :", from_asof_iso)
+        print("[carryover] ASOF   :", from_asof)
         print("[carryover] now-in-to count:", len(ids_now or []))
 
     if not ids_now:
         scope = f" for {team}" if team else ""
-        return {
-            "items": [],
-            "summary": f"No items currently in {iteration_to}{scope}.",
-            "debug": DEBUG and {
-                "it_from": it_from_path, "it_to": it_to_path, "asof": from_asof_iso, "now_in_to": 0
-            } or None
-        }
+        return {"items": [], "summary": f"No items currently in {iteration_to}{scope}.",
+                "debug": DEBUG and {"it_from": it_from_path, "it_to": it_to_path, "asof": from_asof, "now_in_to": 0} or None}
 
-    # ---- fetch current fields ----
+    # ---- fetch current fields and (optionally) revision history ----
     ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
     token = ":" + os.environ["ADO_PAT"]
     headers = {
@@ -473,13 +427,13 @@ async def carried_over_between_sprints(
     }
     done_set = {"done", "closed", "resolved"}
 
-    fields = list({*FIELD_MAP["User Story"], "System.IterationPath", "System.State", "System.Id"})
+    fields = list({*FIELD_MAP["User Story"], "System.IterationPath", "System.State"})
     items_now = await ado.get_workitems(ids_now, fields)
 
-    carried_strict: list[dict] = []
-    carried_loose: list[dict] = []
+    carried_strict = []
+    carried_loose  = []
 
-    # ---- step 2: revision walk (fast & robust) ----
+    # Only fetch revisions if we need strict or loose checks
     async with httpx.AsyncClient(timeout=60, headers=headers) as http:
         for it in items_now:
             wid = it.get("id") or (it.get("fields", {}) or {}).get("System.Id")
@@ -489,10 +443,7 @@ async def carried_over_between_sprints(
             # fetch all revisions once
             revs = []
             try:
-                r = await http.get(
-                    f"{ADO_BASE}/_apis/wit/workitems/{wid}/revisions",
-                    params={"api-version": "7.0"}
-                )
+                r = await http.get(f"{ADO_BASE}/_apis/wit/workitems/{wid}/revisions", params={"api-version": "7.0"})
                 if not r.is_error:
                     revs = (r.json() or {}).get("value") or []
             except Exception:
@@ -500,44 +451,24 @@ async def carried_over_between_sprints(
 
             was_in_from_not_done = False
             was_ever_in_from = False
-            carried_from_iter_at_cutoff = None  # optional: for reporting
 
             for rev in revs:
-                # robust datetime parse
-                rd_raw = (rev.get("revisedDate") or "").strip()
-                rd_dt = None
-                try:
-                    if rd_raw.endswith("Z"):
-                        rd_raw = rd_raw[:-1]
-                    rd_dt = datetime.fromisoformat(rd_raw) if rd_raw else None
-                except Exception:
-                    rd_dt = None
-
-                f = (rev.get("fields") or {})
-                iter_at_rev = (f.get("System.IterationPath") or "").strip()
+                rd = (rev.get("revisedDate") or "").strip()
+                f  = (rev.get("fields") or {})
+                iter_at_rev  = (f.get("System.IterationPath") or "").strip()
                 state_at_rev = (f.get("System.State") or "").strip().lower()
 
-                in_from = (iter_at_rev.lower() == it_from_lower)
-                if in_from:
+                if iter_at_rev.lower() == it_from_path.lower():
                     was_ever_in_from = True
-
                 if prefer_strict:
-                    # only consider snapshots at/before cutoff
-                    if rd_dt and rd_dt > from_asof_dt:
+                    if rd and rd > from_asof:
                         continue
-                    if in_from and state_at_rev not in done_set:
+                    if iter_at_rev.lower() == it_from_path.lower() and state_at_rev not in done_set:
                         was_in_from_not_done = True
-                        carried_from_iter_at_cutoff = iter_at_rev
-                        # strict proof found; stop scanning this item's history
-                        break
 
             fnow = it.get("fields", {}) or {}
             row = _rename_fields("User Story", fnow)
-            # guarantee an ID even if label map omitted it
-            row.setdefault("Id", fnow.get("System.Id") or wid)
             row["Now Iteration"] = fnow.get("System.IterationPath")
-            if carried_from_iter_at_cutoff:
-                row["From Iteration (as of cutoff)"] = carried_from_iter_at_cutoff
 
             if prefer_strict and was_in_from_not_done:
                 carried_strict.append(row)
@@ -546,68 +477,50 @@ async def carried_over_between_sprints(
 
     # ---- choose result according to mode ----
     scope = f" (team filter: {team})" if team else ""
-
     if m == "strict":
-        carried_strict.sort(key=lambda r: (r.get("Area") or "", r.get("Title") or "", r.get("Id") or 0))
-        out = {
-            "items": carried_strict,
-            "summary": f"Carried-over items from {iteration_from} → {iteration_to}{scope} (strict ASOF {from_asof_iso})"
-        }
+        carried_strict.sort(key=lambda r: (r.get("Area") or "", r.get("Title") or ""))
+        out = {"items": carried_strict,
+               "summary": f"Carried-over items from {iteration_from} → {iteration_to}{scope} (strict ASOF {from_asof})"}
         if DEBUG:
-            out["debug"] = {
-                "it_from": it_from_path, "it_to": it_to_path, "asof": from_asof_iso,
-                "now_in_to": len(ids_now or []), "strict_count": len(carried_strict)
-            }
+            out["debug"] = {"it_from": it_from_path, "it_to": it_to_path, "asof": from_asof,
+                            "now_in_to": len(ids_now or []), "strict_count": len(carried_strict)}
         return out
 
     if m == "loose":
-        carried_loose.sort(key=lambda r: (r.get("Area") or "", r.get("Title") or "", r.get("Id") or 0))
-        out = {
-            "items": carried_loose,
-            "summary": f"Items that were ever in {iteration_from} and are now in {iteration_to}{scope} (loose)."
-        }
+        carried_loose.sort(key=lambda r: (r.get("Area") or "", r.get("Title") or ""))
+        out = {"items": carried_loose,
+               "summary": f"Items that were ever in {iteration_from} and are now in {iteration_to}{scope} (loose)."}
         if DEBUG:
-            out["debug"] = {
-                "it_from": it_from_path, "it_to": it_to_path, "asof": from_asof_iso,
-                "now_in_to": len(ids_now or []), "fallback_count": len(carried_loose)
-            }
+            out["debug"] = {"it_from": it_from_path, "it_to": it_to_path, "asof": from_asof,
+                            "now_in_to": len(ids_now or []), "fallback_count": len(carried_loose)}
         return out
 
     # auto: prefer strict, else loose
     if carried_strict:
-        carried_strict.sort(key=lambda r: (r.get("Area") or "", r.get("Title") or "", r.get("Id") or 0))
-        out = {
-            "items": carried_strict,
-            "summary": f"Carried-over items from {iteration_from} → {iteration_to}{scope} (strict ASOF {from_asof_iso})"
-        }
+        carried_strict.sort(key=lambda r: (r.get("Area") or "", r.get("Title") or ""))
+        out = {"items": carried_strict,
+               "summary": f"Carried-over items from {iteration_from} → {iteration_to}{scope} (strict ASOF {from_asof})"}
         if DEBUG:
-            out["debug"] = {
-                "it_from": it_from_path, "it_to": it_to_path, "asof": from_asof_iso,
-                "now_in_to": len(ids_now or []),
-                "strict_count": len(carried_strict), "fallback_count": len(carried_loose)
-            }
+            out["debug"] = {"it_from": it_from_path, "it_to": it_to_path, "asof": from_asof,
+                            "now_in_to": len(ids_now or []), "strict_count": len(carried_strict),
+                            "fallback_count": len(carried_loose)}
         return out
 
     if carried_loose:
-        carried_loose.sort(key=lambda r: (r.get("Area") or "", r.get("Title") or "", r.get("Id") or 0))
-        out = {
-            "items": carried_loose,
-            "summary": (f"No items met the strict rule; showing items that were ever in {iteration_from} "
-                        f"and are now in {iteration_to}{scope}.")
-        }
+        carried_loose.sort(key=lambda r: (r.get("Area") or "", r.get("Title") or ""))
+        out = {"items": carried_loose,
+               "summary": (f"No items met the strict rule; showing items that were ever in {iteration_from} "
+                           f"and are now in {iteration_to}{scope}.")}
         if DEBUG:
-            out["debug"] = {
-                "it_from": it_from_path, "it_to": it_to_path, "asof": from_asof_iso,
-                "now_in_to": len(ids_now or []), "strict_count": 0, "fallback_count": len(carried_loose)
-            }
+            out["debug"] = {"it_from": it_from_path, "it_to": it_to_path, "asof": from_asof,
+                            "now_in_to": len(ids_now or []), "strict_count": 0,
+                            "fallback_count": len(carried_loose)}
         return out
 
     out = {"items": [], "summary": f"No work carried over from {iteration_from} to {iteration_to}{scope}."}
     if DEBUG:
-        out["debug"] = {
-            "it_from": it_from_path, "it_to": it_to_path, "asof": from_asof_iso,
-            "now_in_to": len(ids_now or []), "strict_count": 0, "fallback_count": 0
-        }
+        out["debug"] = {"it_from": it_from_path, "it_to": it_to_path, "asof": from_asof,
+                        "now_in_to": len(ids_now or []), "strict_count": 0, "fallback_count": 0}
     return out
 
 # ---------- title discovery ----------
@@ -932,7 +845,7 @@ async def top_blockers_in_iteration(
     else:
         # try tags first; still AND additional text signals to reduce noise
         tag_clause = "([System.Tags] CONTAINS 'Blocked' OR [System.Tags] CONTAINS 'Impediment' OR [System.Tags] CONTAINS 'Blocker')"
-        text_clause = "([System.Reason] CONTAINS 'block' OR [System.Reason] CONTAINS 'imped' OR [System.State] = 'Blocked')"
+        text_clause = "([System.Reason] CONTAINS 'block' OR [System.State] = 'Blocked')"
         where_parts.append(f"({tag_clause} OR {text_clause})")
         blocker_condition = "tags/text"
 
@@ -962,12 +875,14 @@ async def top_blockers_in_iteration(
     out = []
     for it in items:
         f = it.get("fields", {}) or {}
-        assignee = _assignee_name(f.get("System.AssignedTo")) or "—"
+        assignee = f.get("System.AssignedTo")
+        if isinstance(assignee, dict):
+            assignee = assignee.get("displayName") or assignee.get("uniqueName")
         out.append({
             "id": f.get("System.Id"),
             "title": f.get("System.Title"),
             "state": f.get("System.State"),
-            "assignee": assignee,
+            "assignee": assignee or "—",
             "area": f.get("System.AreaPath") or "",
             "team": (f.get("System.AreaPath") or "").rsplit("\\", 1)[-1] or "Unknown",
             "iteration": f.get("System.IterationPath") or "",
@@ -976,7 +891,6 @@ async def top_blockers_in_iteration(
             "blocked_signal": blocker_condition,
         })
     return out
-
 
 async def epics_with_unresolved_dependencies(area_prefix: Optional[str] = None,
                                              iteration: Optional[str] = None):
@@ -1034,15 +948,15 @@ async def epics_with_unresolved_dependencies(area_prefix: Optional[str] = None,
 async def unresolved_dependencies(iteration: Optional[str] = None, area_prefix: Optional[str] = None):
     """
     Return unresolved dependency pairs using true Predecessor/Successor links.
-    Rule: predecessor.state NOT IN (Done/Closed/Resolved/Removed) AND successor.state NOT IN (Done/Closed/Resolved/Removed).
+    Rule: predecessor.state NOT IN (Done/Closed/Resolved) AND successor.state NOT IN (Done/Closed/Resolved).
     If 'iteration' is provided, include pairs where EITHER side sits in that iteration (so cross-sprint links appear).
 
-    NOTE: Always returns a list (even in debug mode) so main.py's deterministic renderer works.
+    Set ADO_DEBUG_DEPS=1 to include a 'debug' block in the response.
     """
     DEBUG = os.getenv("ADO_DEBUG_DEPS", "0") == "1"
 
     project = os.environ["ADO_PROJECT"]; ado = ADOClient()
-    done_set = {"done", "closed", "resolved", "removed"}  # + 'removed' for safety
+    done_set = {"done", "closed", "resolved"}
 
     # ----- 1) Seed set: items in scope (iteration/area) -----
     where = "[System.TeamProject] = @project"
@@ -1085,6 +999,7 @@ async def unresolved_dependencies(iteration: Optional[str] = None, area_prefix: 
     for it in seeds_with_rel:
         for rel in it.get("relations") or []:
             rtype = (rel.get("rel") or "").lower()
+            # be permissive: match exactly Dependency-* but also allow stray casing
             if "system.linktypes.dependency" in rtype:
                 dep_rel_total += 1
                 try:
@@ -1133,11 +1048,13 @@ async def unresolved_dependencies(iteration: Optional[str] = None, area_prefix: 
                 continue
 
             # Normalize direction → predecessor / successor
+            # ADO uses Dependency-Forward / Dependency-Reverse
             if rtype.endswith("forward"):      # me -> other (me is predecessor)
                 pred_id, succ_id = me_id, other_id
             elif rtype.endswith("reverse"):    # me <- other (other is predecessor)
                 pred_id, succ_id = other_id, me_id
             else:
+                # if we can't tell, skip
                 continue
 
             pf = f_by_id.get(pred_id, {}) or {}
@@ -1169,27 +1086,18 @@ async def unresolved_dependencies(iteration: Optional[str] = None, area_prefix: 
         seen_pairs.add(key)
         deduped.append(r)
 
-    # Optional: stable sort for prettier output (by predecessor iteration, then IDs)
-    deduped.sort(key=lambda r: (
-        (r.get("predecessor_iteration") or "").lower(),
-        r.get("predecessor_id") or 0,
-        r.get("successor_id") or 0
-    ))
-
-    # In debug mode, log diagnostics but STILL return a list to the caller
+    # Optional debug payload
     if DEBUG:
-        try:
-            import json as _json
-            print(_json.dumps({
+        return {
+            "rows": deduped,
+            "debug": {
                 "seed_ids": len(seed_ids),
                 "dep_links_seen": dep_rel_total,
                 "dep_links_examined": examined,
                 "all_needed_ids": len(all_needed_ids),
-                "iteration_scope": it_path or "(project-wide)",
-                "pairs": len(deduped),
-            }, indent=2))
-        except Exception:
-            pass
+                "iteration_scope": it_path or "(project-wide)"
+            }
+        }
 
     return deduped
 
@@ -1444,6 +1352,9 @@ async def stories_per_developer_in_iteration(iteration: str, team: Optional[str]
     return [{"assignee": k, "stories": v} for k, v in sorted(bucket.items(), key=lambda x: (-x[1], x[0]))]
 
 # --- Scrum masters / hygiene ---
+# in tool_handlers.py (inside stories_not_updated_since)
+import re
+import httpx
 
 ASYNC_TIMEOUT = 30
 
@@ -1453,7 +1364,7 @@ async def _resolve_current_iteration_path(project: str, team: str | None, ado_ba
     if not chosen_team:
         # get project to read default team name
         async with httpx.AsyncClient(timeout=ASYNC_TIMEOUT) as http:
-            r = await http.get(f"{ado_base}/_apis/projects/{project}?api-version=7.0", headers=headers)
+            r = await http.get(f"{ado_base}/_apis/projects/{project}?api-version=7.1", headers=headers)
             r.raise_for_status()
             data = r.json()
             chosen_team = (data.get("defaultTeam") or {}).get("name")
@@ -1462,7 +1373,7 @@ async def _resolve_current_iteration_path(project: str, team: str | None, ado_ba
 
     # 2) fetch current iteration for that team
     async with httpx.AsyncClient(timeout=ASYNC_TIMEOUT) as http:
-        url = f"{ado_base}/{project}/{chosen_team}/_apis/work/teamsettings/iterations?$timeframe=current&api-version=7.0"
+        url = f"{ado_base}/{project}/{chosen_team}/_apis/work/teamsettings/iterations?$timeframe=current&api-version=7.1"
         r = await http.get(url, headers=headers)
         r.raise_for_status()
         items = (r.json().get("value") or [])
@@ -1585,17 +1496,8 @@ async def carried_over_items(iteration: str, team: Optional[str] = None):
 # --- Product owners / backlog hygiene ---
 async def stories_missing_acceptance_criteria(area_prefix: Optional[str] = None, iteration: Optional[str] = None):
     project = os.environ["ADO_PROJECT"]; ado = ADOClient()
-
-    candidates = ["Custom.AcceptanceCriteria", "Microsoft.VSTS.Common.AcceptanceCriteria"]
-    acc = None
-    for c in candidates:
-        if await _field_exists(c):
-            acc = c
-            break
-    if not acc:
-        return []  # nothing to check in this org
-
-    types_csv = ",".join(f"'{t}'" for t in _STORY_TYPES)
+    acc = "Custom.AcceptanceCriteria"  # confirm in your org
+    types_csv = ",".join([f"'{t}'" for t in _STORY_TYPES])
     wiql = f"""
     SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project
       AND [System.WorkItemType] IN ({types_csv})
@@ -1606,11 +1508,9 @@ async def stories_missing_acceptance_criteria(area_prefix: Optional[str] = None,
     if iteration:
         iteration = await _resolve_iteration(iteration)
         wiql += f" AND {_iter_filter(iteration)}"
-
     ids = await ado.wiql(project, wiql)
     items = await ado.get_workitems(ids, FIELD_MAP["User Story"])
     return [_rename_fields("User Story", it.get("fields", {})) for it in items]
-
 
 async def stories_without_estimates(area_prefix: Optional[str] = None, iteration: Optional[str] = None):
     project = os.environ["ADO_PROJECT"]; ado = ADOClient()
@@ -1618,9 +1518,7 @@ async def stories_without_estimates(area_prefix: Optional[str] = None, iteration
     wiql = f"""
     SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project
       AND [System.WorkItemType] IN ({types_csv})
-      AND ([Microsoft.VSTS.Scheduling.StoryPoints] = '' OR
-  [Microsoft.VSTS.Scheduling.StoryPoints] = 0 OR
-  [Microsoft.VSTS.Scheduling.StoryPoints] = NULL)
+      AND ([Microsoft.VSTS.Scheduling.StoryPoints] = '' OR [Microsoft.VSTS.Scheduling.StoryPoints] = 0)
     """
     if area_prefix:
         wiql += f" AND [System.AreaPath] UNDER '{_q(area_prefix)}'"
@@ -1650,10 +1548,10 @@ async def unassigned_high_priority_stories(
     types_csv = ",".join(f"'{t}'" for t in story_types)
 
     where = (
-         "[System.TeamProject] = @project"
-    f" AND [System.WorkItemType] IN ({types_csv})"
-    " AND [Microsoft.VSTS.Common.Priority] = 1"
-    " AND ([System.AssignedTo] = '' OR [System.AssignedTo] = NULL)"
+        "[System.TeamProject] = @project"
+        f" AND [System.WorkItemType] IN ({types_csv})"
+        " AND [Microsoft.VSTS.Common.Priority] = 1"
+        " AND [System.AssignedTo] = ''"  # <-- unassigned check (no '= null')
     )
     if area_prefix:
         where += f" AND [System.AreaPath] UNDER '{_q(area_prefix)}'"
@@ -1687,7 +1585,7 @@ async def unassigned_high_priority_stories(
             "type": f.get("System.WorkItemType"),
             "title": f.get("System.Title"),
             "state": f.get("System.State"),
-            "assignee": _assignee_name(f.get("System.AssignedTo")) or "—",
+            "assignee": f.get("System.AssignedTo") or "—",
             "area": f.get("System.AreaPath"),
             "iteration": f.get("System.IterationPath"),
             "priority": f.get("Microsoft.VSTS.Common.Priority"),
@@ -1867,9 +1765,9 @@ async def recent_high_priority_bugs(days: int = 7, team: Optional[str] = None):
 
     out = []
     for it in items:
-        f = it.get("fields", {}) or {}
+        f = it.get("fields", {})
         out.append({
-            "id": f.get("System.Id"),  # <-- fix here
+            "id": it.get("id"),
             "title": f.get("System.Title"),
             "priority": f.get("Microsoft.VSTS.Common.Priority"),
             "state": f.get("System.State"),
@@ -1879,7 +1777,6 @@ async def recent_high_priority_bugs(days: int = 7, team: Optional[str] = None):
             "area": f.get("System.AreaPath")
         })
     return out
-
 
 async def find_items_by_tag(
     tag: str,

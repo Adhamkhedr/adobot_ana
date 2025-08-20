@@ -4,7 +4,6 @@ import httpx
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from dotenv import load_dotenv
-from urllib.parse import quote
 from contextlib import contextmanager
 
 from tools_schema import TOOLS
@@ -76,75 +75,6 @@ def override_ado_env(base: str | None, pat: str | None, project: str | None):
         for k, v in old.items():
             if v is None: os.environ.pop(k, None)
             else:         os.environ[k] = v
-
-# --- [ADD] Generic ADO directory helpers (no LLM needed) ---
-async def _ado_get_json(base: str, headers: dict, path: str, params: dict | None = None):
-    url = f"{base.rstrip('/')}/{path.lstrip('/')}"
-    async with httpx.AsyncClient(timeout=30) as http:
-        res = await http.get(url, headers=headers, params=params)
-        res.raise_for_status()
-        return res.json()
-
-async def _list_projects_ado(base: str, headers: dict) -> list[dict]:
-    data = await _ado_get_json(base, headers, "_apis/projects?api-version=7.0")
-    return data.get("value", [])
-
-async def _list_teams_ado(base: str, headers: dict, project: str) -> list[dict]:
-    proj = quote(project, safe="")
-    path = f"_apis/projects/{proj}/teams?api-version=7.0"
-    data = await _ado_get_json(base, headers, path)
-    return data.get("value", [])
-
-
-async def _list_iterations_ado(base: str, headers: dict, project: str, team: str, timeframe: str | None = None) -> list[dict]:
-    qs = "?api-version=7.0"
-    if timeframe:
-        qs += f"&timeframe={timeframe}"
-    data = await _ado_get_json(base, headers, f"{project}/{team}/_apis/work/teamsettings/iterations{qs}")
-    return data.get("value", [])
-
-
-async def _wiql_ids_ado(base: str, headers: dict, project: str, wiql: str, top: int = 50) -> list[int]:
-    url = f"{base.rstrip('/')}/{project}/_apis/wit/wiql?api-version=7.0"
-    payload = {"query": wiql}
-    async with httpx.AsyncClient(timeout=30) as http:
-        res = await http.post(url, headers={**headers, "Content-Type": "application/json"}, json=payload)
-        res.raise_for_status()
-        ids = [w["id"] for w in res.json().get("workItems", [])]
-        return ids[:top]
-
-async def _work_items_by_ids_ado(base, headers, ids):
-    if not ids:
-        return []
-    url = f"{base.rstrip('/')}/_apis/wit/workitemsbatch?api-version=7.0"
-    body = {
-        "ids": ids,
-        "fields": [
-            "System.Id","System.Title","System.State",
-            "System.WorkItemType","System.AssignedTo","System.IterationPath"
-        ],
-        "errorPolicy": "Omit"
-    }
-    async with httpx.AsyncClient(timeout=30) as http:
-        res = await http.post(url, headers={**headers, "Content-Type": "application/json"}, json=body)
-        res.raise_for_status()
-        return (res.json() or {}).get("value", [])
-
-
-async def _list_work_items_ado(base: str, headers: dict, project: str, type_filter: str | None = None, top: int = 20) -> list[dict]:
-    where = f"WHERE [System.WorkItemType] = '{type_filter}'" if type_filter else ""
-    wiql = f"""
-        SELECT [System.Id]
-        FROM WorkItems
-        {where}
-        ORDER BY [System.ChangedDate] DESC
-    """
-    ids = await _wiql_ids_ado(base, headers, project, wiql, top=top)
-    return await _work_items_by_ids_ado(base, headers, ids)
-# --- [END ADD] ---
-
-
-
 
 def _format_feature_status_md(result: dict) -> str:
     parent_title = result.get("title") or ""
@@ -449,13 +379,12 @@ CRITICAL: In this organization, the work item type commonly called "User Story" 
 • When writing WIQL or filtering, use WorkItemType = 'Issue' (not 'User Story').
 • Be tolerant to phrasing: treat "user story", "story", "PBI", "requirement" as Issue.
 • Keep hierarchy: Epic → Feature → Issue → Task (Bug is parallel).
-• Teams can be multiple. Do not assume a single team/board.
-• If a REQUIRED parameter is missing, ask exactly one concise clarification. Prefer listing entities (projects/teams/iterations) over guessing.
-• For directory-type requests ("how many/which/list projects/teams/sprints/items"), prefer calling list endpoints; if team is not specified for sprints, ask for the team rather than assuming.
 Output rules:
 • Keep answers compact (small tables + 1–3 insights).
-• Only include fields we support for Epic/Feature/Issue/Task/Bug.
-• For tag-based queries (“Blocked”), do NOT ask first; default to project-wide scope, return results, then offer optional filters.
+• Only include the fields we support for Epic/Feature/Issue/Task/Bug.
+• If a REQUIRED parameter is missing (e.g., iteration for iteration-scoped queries), ask exactly one concise clarification.
+• For tag-based queries (e.g., “Blocked”), do NOT ask a clarifying question first; default to project-wide scope and return results immediately. Offer optional filters afterward.
+• Teams are OPTIONAL — if not provided, proceed with ALL teams and group by team.
 """
 
 
@@ -482,7 +411,7 @@ async def debug_carryover(iteration_from: str, iteration_to: str, mode: str = "a
 # ---------- Phase 1 endpoint ----------
 @app.get("/projects")
 async def list_projects():
-    url = f"{ADO_BASE}/_apis/projects?api-version=7.0"
+    url = f"{ADO_BASE}/_apis/projects?api-version=7.1"
     async with httpx.AsyncClient(timeout=20) as http:
         res = await http.get(url, headers=ado_auth_header())
     if res.status_code >= 400:
@@ -493,7 +422,7 @@ async def list_projects():
 @app.post("/chat")
 async def chat(req: ChatRequest):
     user_message = req.user_message
-    # Pick creds from request first; fall back to .env defaults
+      # Pick creds from request first; fall back to .env defaults
     eff_base    = (req.ado_base or ADO_BASE or "").rstrip("/")
     eff_pat     = (req.ado_pat or ADO_PAT or "")
     eff_project = (req.ado_project or ADO_PROJECT or "")
@@ -504,108 +433,15 @@ async def chat(req: ChatRequest):
     headers_eff = ado_auth_header(eff_pat)
     if not (OPENAI_ENDPOINT and OPENAI_DEPLOYMENT_NAME and OPENAI_API_KEY):
         raise HTTPException(500, "Chat not configured. Set OPENAI_ENDPOINT, OPENAI_DEPLOYMENT_NAME, OPENAI_API_KEY.")
-
-    # ✅ allow org-level “list projects” without a project set
     if not eff_project:
-        q_raw_tmp = (user_message or "")
-        q_norm_tmp = normalize_terms(q_raw_tmp).lower()
-        if re.search(r"\b(list|show|which|what|how many|count)\b", q_norm_tmp) and re.search(r"\bprojects?\b", q_norm_tmp):
-            projs = await _list_projects_ado(eff_base, headers_eff)
-            names = sorted([p["name"] for p in projs])
-            rows = [{"Project": n} for n in names]
-            return {"answer": _md_table(rows, ["Project"]) + f"\n\n**Total:** {len(rows)}"}
         raise HTTPException(400, "ADO project missing. Provide ado_project (exact project name).")
-
+    
     with override_ado_env(eff_base, eff_pat, eff_project):
-        # 0) Normalize the query text once
+    # 0) Heuristic shortcut for tag queries — IMMEDIATE, ADO-backed results (no LLM fabrication)
         q_raw = (user_message or "")
         q_norm = normalize_terms(q_raw).lower()
 
-        # --- Generic directory fallbacks (ADO REST; fast, no LLM) ---
-        def _looks_like_list(text: str) -> bool:
-            return bool(re.search(r"\b(list|show|which|what|how many|count)\b", text))
-
-        # 3.1 List projects (works even if a project is set; just lists org projects)
-        if _looks_like_list(q_norm) and re.search(r"\bprojects?\b", q_norm):
-
-            try:
-                projs = await _list_projects_ado(eff_base, headers_eff)
-                names = sorted([p["name"] for p in projs])
-                if not names:
-                    return {"answer": "No projects found in this organization."}
-                rows = [{"Project": n} for n in names]
-                return {"answer": _md_table(rows, ["Project"]) + f"\n\n**Total:** {len(rows)}"}
-            except Exception as e:
-                return {"answer": f"Listing projects failed: {e}"}
-
-        # 3.2 List teams/boards (requires project)
-        if _looks_like_list(q_norm) and (re.search(r"\bteams?\b", q_norm) or re.search(r"\bboards?\b", q_norm)):
-            try:
-                teams = await _list_teams_ado(eff_base, headers_eff, eff_project)
-                names = sorted([t["name"] for t in teams])
-                if not names:
-                    return {"answer": f"No teams found in **{eff_project}**."}
-                rows = [{"Team": n} for n in names]
-                return {"answer": f"**Teams in {eff_project}**\n\n" + _md_table(rows, ["Team"]) + f"\n\n**Total:** {len(rows)}"}
-            except Exception as e:
-                return {"answer": f"Listing teams failed: {e}"}
-
-        # 3.3 List sprints/iterations (needs team; single follow-up if missing)
-        if _looks_like_list(q_norm) and (re.search(r"\bsprints?\b", q_norm) or re.search(r"\biterations?\b", q_norm)):
-            timeframe = "current" if re.search(r"\b(current|this)\b", q_norm) else None
-            m_team = re.search(r"(?:team|board)\s*[:=]\s*([A-Za-z0-9 _\\/-]+)", q_raw, re.I)
-            team_name = m_team.group(1).strip() if m_team else None
-            if not team_name:
-                return {"answer": f"Which **team/board** in **{eff_project}** should I list sprints for? (e.g., `Team=Payments`)"}
-
-            try:
-                iters = await _list_iterations_ado(eff_base, headers_eff, eff_project, team_name, timeframe=timeframe)
-                if not iters:
-                    return {"answer": f"No sprints found for **{eff_project}/{team_name}**."}
-                rows = [{
-                    "Name": it["name"],
-                    "Timeframe": it.get("attributes", {}).get("timeFrame", "—"),
-                    "Start": (it.get("attributes", {}).get("startDate") or "")[:10],
-                    "Finish": (it.get("attributes", {}).get("finishDate") or "")[:10],
-                } for it in iters]
-                rows.sort(key=lambda r: (r["Start"] or ""))
-                return {"answer": f"Sprints for **{eff_project}/{team_name}**\n\n" + _md_table(rows, ["Name","Timeframe","Start","Finish"]) + f"\n\n**Total:** {len(rows)}"}
-            except Exception as e:
-                return {"answer": f"Listing sprints failed: {e}"}
-
-        # 3.4 List recent work items (optionally by type)
-        if (_looks_like_list(q_norm)
-            and re.search(r"\b(work items?|issues?|tickets?)\b", q_norm)
-            and re.search(r"\b(recent|latest|last|past|changed|updated)\b", q_norm)):
-            try:
-                type_filter = None
-                if re.search(r"\bbugs?\b", q_norm): type_filter = "Bug"
-                if re.search(r"\btasks?\b", q_norm): type_filter = "Task"
-                if re.search(r"\bepics?\b", q_norm): type_filter = "Epic"
-                if re.search(r"\bfeatures?\b", q_norm): type_filter = "Feature"
-                if re.search(r"\b(stories|user stories|issues)\b", q_norm): type_filter = "Issue"
-
-                wis = await _list_work_items_ado(eff_base, headers_eff, eff_project, type_filter=type_filter, top=20)
-                if not wis:
-                    return {"answer": f"No recent {'items of that type ' if type_filter else ''}found in **{eff_project}**."}
-                rows = []
-                for w in wis:
-                    f = w.get("fields", {})
-                    rows.append({
-                        "Id": w.get("id"),
-                        "Type": f.get("System.WorkItemType", ""),
-                        "Title": f.get("System.Title", ""),
-                        "State": f.get("System.State", ""),
-                        "Assignee": (f.get("System.AssignedTo") or {}).get("displayName") if isinstance(f.get("System.AssignedTo"), dict) else (f.get("System.AssignedTo") or "—"),
-                        "Iteration": f.get("System.IterationPath", ""),
-                    })
-                rows.sort(key=lambda r: (r["Type"], str(r["Id"])))
-                return {"answer": "Recent work items\n\n" + _md_table(rows, ["Id","Type","Title","State","Assignee","Iteration"]) + f"\n\n**Total:** {len(rows)}"}
-            except Exception as e:
-                return {"answer": f"Listing work items failed: {e}"}
-        # --- END directory fallbacks ---
-
-        # --- Tag extraction (supports multiple) ---
+    # --- extract tags (supports multiple) ---
         tags: list[str] = []
 
         # a) quoted: tag 'ui', tagged "backend"
@@ -621,14 +457,17 @@ async def chat(req: ChatRequest):
         for m in re.finditer(r"#([a-z0-9][\w\-]+)", q_norm):
             tags.append((m.group(1) or "").strip())
 
-        # d) common aliases (simple words)
-        for a in ["blocked", "backend", "frontend", "qa", "design", "security", "accessibility", "perf", "performance"]:
+        # d) common aliases (simple words in the question)
+        aliases = ["blocked", "backend", "frontend", "qa", "design", "security", "accessibility", "perf", "performance"]
+        for a in aliases:
             if re.search(rf"\b{re.escape(a)}\b", q_norm):
                 tags.append(a)
 
-        # de-dupe, keep order & cap
+        # de-dupe, keep order
         seen = set()
-        tags = [t for t in tags if not (t in seen or seen.add(t))][:3]
+        tags = [t for t in tags if not (t in seen or seen.add(t))]
+        # cap to a small number to keep tables readable
+        tags = tags[:3]
 
         # Optional iteration hint (e.g., "in sprint 1")
         iteration_hint = None
@@ -637,32 +476,37 @@ async def chat(req: ChatRequest):
             iteration_hint = _extract_iteration(q_raw, default=None)
 
         if tags:
+            # fetch from ADO per tag; combine into a single markdown answer
+            tag_to_rows = {}
             try:
-                tag_to_rows = {}
                 for t in tags:
+                    # ADO CONTAINS is case-insensitive; keep user’s casing if quoted/hash was used
                     rows = await find_items_by_tag(tag=t, iteration=iteration_hint)
                     tag_to_rows[t] = rows or []
-                return {"answer": render_multi_tag_results(tag_to_rows, iteration_hint)}
+                answer_md = render_multi_tag_results(tag_to_rows, iteration_hint)
+                return {"answer": answer_md}
             except Exception as e:
                 return {"answer": f"Fetching items by tag failed: {e}"}
 
-        # --- Heuristic: blockers by team (must use explicit iteration)
+    # --- END NEW
+    # --- Heuristic: "blockers by team" (requires a real iteration; never @current)
         if ("blocker" in q_norm or "blocked" in q_norm) and ("by team" in q_norm or "per team" in q_norm):
             try:
-                it_hint = _extract_iteration(q_raw, default="Sprint 1")
+                it_hint = _extract_iteration(q_raw, default="Sprint 1")  # pick a sensible default
                 rows = await top_blockers_in_iteration(
                     iteration=it_hint,
                     ado_base=eff_base, project=eff_project, headers=headers_eff
-                )
+    )
                 leaf = it_hint.split("\\")[-1] if "\\" in it_hint else it_hint.title()
                 return {"answer": _format_blockers_by_team_md(leaf, rows)}
             except Exception as e:
                 return {"answer": f"Fetching blockers failed: {e}"}
 
-        # --- Heuristic: velocity trend across sprints
+        # --- NEW: Heuristic shortcut for "velocity trend ... across sprints"
         if ("velocity" in q_norm and "trend" in q_norm) and (
             "across sprints" in q_norm or "across all sprints" in q_norm or "across sprint" in q_norm
         ):
+            # Naive team token extraction (e.g., "for the payments team")
             team_tokens = []
             m_team = re.search(r"(?:for the|for)\s+([a-z0-9 _\\/-]+?)\s+(?:team|across|over|through)", q_norm)
             if m_team:
@@ -675,6 +519,7 @@ async def chat(req: ChatRequest):
                 if not rows:
                     return {"answer": "No completed story points found across sprints."}
 
+                # Aggregate by iteration name (leaf) for the selected team(s), if provided
                 agg = {}
                 for r in rows:
                     if team_tokens and not any(tok in r["team"].lower() for tok in team_tokens):
@@ -685,29 +530,35 @@ async def chat(req: ChatRequest):
                 if not agg:
                     return {"answer": "No completed story points found for the requested team across sprints."}
 
+                # Sort iterations by numeric part if present (Sprint 1, Sprint 2, ...)
                 def _iter_sort_key(x: str):
                     num = re.sub(r"[^0-9]", "", x)
                     return (int(num) if num else 0, x)
-
                 ordered = sorted(agg.keys(), key=_iter_sort_key)
+
                 header = "| Sprint | Velocity (Story Points) |\n|--------|-------------------------:|"
                 body = "\n".join(f"| {it} | {int(agg[it])} |" for it in ordered)
                 label = (team_tokens[0] if team_tokens else "all teams")
                 return {"answer": f"Velocity Trend for {label}\n\n{header}\n{body}"}
             except Exception as e:
                 return {"answer": f"Velocity trend failed: {e}"}
+        # --- END NEW
 
-        # --- Heuristic: current status of sprint X
+        # --- Heuristic: "current status of sprint X"
         if re.search(r"\b(current\s+status|status)\s+of\s+(sprint\s*\d+|release\s*\d+\s*\\\s*sprint\s*\d+)\b", q_norm):
             try:
                 it_hint = _extract_iteration(q_raw, default=None) or "Sprint 1"
                 rows = await commit_vs_completed_for_iteration(iteration=it_hint)
                 if not isinstance(rows, list) or not rows:
                     return {"answer": f"No data found for {it_hint}."}
+
+                # Leaf label for the title
                 leaf = it_hint.split("\\")[-1] if "\\" in it_hint else it_hint.title()
-                return {"answer": _format_sprint_status_md(leaf, rows)}
+                md = _format_sprint_status_md(leaf, rows)
+                return {"answer": md}
             except Exception as e:
                 return {"answer": f"Failed to fetch sprint status for that iteration: {e}"}
+
 
         # 1) First call — let model choose tools
         url = f"{OPENAI_ENDPOINT}/openai/deployments/{OPENAI_DEPLOYMENT_NAME}/chat/completions"
@@ -718,21 +569,19 @@ async def chat(req: ChatRequest):
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "system", "content":
-             "Canonical work item types for WIQL: Epic, Feature, Issue, Task, Bug. "
-             "Treat any 'User Story' phrasing as Issue. When presenting back to the user, "
-             "you may use the label 'User Story' if they asked for it, but always query Issue."
-            },
-            {"role": "user", "content": normalize_terms(q_raw)}
+        "Canonical work item types for WIQL: Epic, Feature, Issue, Task, Bug. "
+        "Treat any 'User Story' phrasing as Issue. When presenting back to the user, "
+        "you may use the label 'User Story' if they asked for it, but always query Issue."
+         },
+    {"role": "user", "content": normalize_terms(q_raw)}
         ]
-        body_first = {
-            "messages": messages,
-            "tools": TOOLS,
-            "tool_choice": "auto",
-            "temperature": 0,
-            "top_p": 1,
-            "presence_penalty": 0,
-            "frequency_penalty": 0,
-        }
+        body_first = { "messages": messages,
+        "tools": TOOLS,
+        "tool_choice": "auto",
+        "temperature": 0,         # <-- deterministic
+        "top_p": 1,               # <-- keep full support but no extra randomness
+        "presence_penalty": 0,
+        "frequency_penalty": 0,}
 
         async with httpx.AsyncClient(timeout=120) as http:
             r1 = await http.post(url, params=params, headers=headers, json=body_first)
@@ -744,6 +593,7 @@ async def chat(req: ChatRequest):
         tool_calls = msg.get("tool_calls") or []
 
         if not tool_calls:
+            # No tool used — return model text directly (no demo filler)
             return {"answer": msg.get("content") or "(no content)"}
 
         # 2) Execute tool calls
@@ -761,7 +611,8 @@ async def chat(req: ChatRequest):
                     args["work_item_type"] = canonical
                     args["type"] = canonical
 
-            # Heuristics for parent/child/related intents
+            # ---- Heuristics for parent/child/related intents ----
+            q_norm = (user_message or "").lower()
             related_intent = any(k in q_norm for k in [
                 "all related", "related items", "parents and children",
                 "full hierarchy", "everything related"
@@ -779,7 +630,7 @@ async def chat(req: ChatRequest):
                     if include_children_intent and "include_children" not in args:
                         args["include_children"] = True
 
-            # Dispatch to tool handlers
+            # ---- your dispatch block ----
             try:
                 if name == "find_work_items_by_title":
                     result = await find_work_items_by_title(**args)
@@ -798,8 +649,10 @@ async def chat(req: ChatRequest):
                 elif name == "velocity_by_team_for_iteration":
                     result = await velocity_by_team_for_iteration(**args)
                 elif name == "carried_over_between_sprints":
+                # Try strict first unless caller explicitly picked a mode
                     mode = (args.get("mode") or "auto").lower()
                     if mode == "auto":
+                        # run strict first
                         strict_args = {**args, "mode": "strict"}
                         result = await carried_over_between_sprints(**strict_args)
                         try:
@@ -808,20 +661,24 @@ async def chat(req: ChatRequest):
                         except Exception:
                             no_error, empty = False, False
                         if no_error and empty:
+                            # fall back to loose
                             loose_args = {**args, "mode": "loose"}
                             result = await carried_over_between_sprints(**loose_args)
                     else:
+                        # respect the requested mode
                         result = await carried_over_between_sprints(**args)
                 elif name == "velocity_trend_by_team":
+                    # --- NEW: defaults so 'across sprints' works even without explicit args ---
                     if not args.get("iteration_prefix") and not args.get("last_n"):
-                        args["iteration_prefix"] = None
-                        args["last_n"] = 0
+                        args["iteration_prefix"] = None  # include all sprints
+                        args["last_n"] = 0               # 0 = no limit
                     result = await velocity_trend_by_team(**args)
                 elif name == "commit_vs_completed_for_iteration":
                     result = await commit_vs_completed_for_iteration(**args)
                 elif name == "top_blockers_in_iteration":
                     result = await top_blockers_in_iteration(**args)
                 elif name == "epics_with_unresolved_dependencies":
+                    # If the model stuck an iteration into area_prefix, redirect it.
                     ap = (args.get("area_prefix") or "").lower()
                     if ap and ("sprint" in ap or "release" in ap):
                         args["iteration"] = args.pop("area_prefix")
@@ -836,7 +693,10 @@ async def chat(req: ChatRequest):
                     result = await stories_per_developer_in_iteration(**args)
                 elif name == "stories_not_updated_since":
                     result = await stories_not_updated_since(
-                        **args, ado_base=eff_base, project=eff_project, headers=headers_eff
+                    **args,
+                        ado_base=eff_base,
+                        project=eff_project,
+                        headers=headers_eff,
                     )
                 elif name == "items_in_qa_or_code_review":
                     result = await items_in_qa_or_code_review(**args)
@@ -860,6 +720,8 @@ async def chat(req: ChatRequest):
                     result = await forecast_feature_completion(**args)
                 elif name == "forecast_feature_completion_by_title":
                     result = await forecast_feature_completion_by_title(**args)
+
+
                 else:
                     result = {"error": f"Unknown tool: {name}"}
             except Exception as e:
@@ -872,7 +734,7 @@ async def chat(req: ChatRequest):
                 "content": json.dumps(result, default=str)
             })
 
-        # Safety: if any tool errored, surface it directly
+        # (Safety) If any tool returned an error, surface it directly (avoid hallucinated “nice tables”)
         for m in reversed(messages):
             if m.get("role") == "tool":
                 try:
@@ -882,15 +744,16 @@ async def chat(req: ChatRequest):
                 if isinstance(payload, dict) and payload.get("error"):
                     return {"answer": payload["error"]}
 
-        # Deterministic short-circuits
+        # Short-circuit: deterministic markdown for feature/epic status
         if len(tool_calls) == 1 and tool_calls[0]["function"]["name"] in ("feature_or_epic_status", "feature_or_epic_status_by_title"):
             try:
                 payload = json.loads(messages[-1]["content"])
             except Exception:
                 payload = None
             if isinstance(payload, dict) and any(k in payload for k in ("children", "parents", "completion_pct")):
-                return {"answer": _format_feature_status_md(payload)}
-
+                md = _format_feature_status_md(payload)
+                return {"answer": md}
+    # Deterministic markdown for unresolved dependencies
         if len(tool_calls) == 1 and tool_calls[0]["function"]["name"] == "unresolved_dependencies":
             try:
                 payload = json.loads(messages[-1]["content"])
@@ -899,19 +762,26 @@ async def chat(req: ChatRequest):
             if isinstance(payload, list):
                 return {"answer": _format_unresolved_deps_md(payload)}
 
+        # Deterministic markdown for assigned items / stories
         if len(tool_calls) == 1 and tool_calls[0]["function"]["name"] in ("assigned_work_items","assigned_stories"):
             try:
                 payload = json.loads(messages[-1]["content"])
             except Exception:
                 payload = None
             if isinstance(payload, list):
+                # try to pull who & sprint labels from the original prompt
+                who = None
                 m_who = re.search(r"\bto\s+(me|[a-z0-9._-]+)\b", (q_norm or ""))
-                who = "me" if (m_who and m_who.group(1) == "me") else (m_who.group(1) if m_who else None)
+                if m_who:
+                    who = "me" if m_who.group(1) == "me" else m_who.group(1)
                 sprint = _extract_iteration(q_raw, default=None)
                 noun = "work item" if tool_calls[0]["function"]["name"] == "assigned_work_items" else "story"
                 return {"answer": _format_assigned_md(payload, who, sprint, noun)}
 
-        if len(tool_calls) == 1 and tool_calls[0]["function"]["name"] in ("forecast_feature_completion", "forecast_feature_completion_by_title"):
+    # Deterministic markdown for forecast (ETA)
+        if len(tool_calls) == 1 and tool_calls[0]["function"]["name"] in (
+            "forecast_feature_completion", "forecast_feature_completion_by_title"
+        ):
             try:
                 payload = json.loads(messages[-1]["content"])
             except Exception:
@@ -920,13 +790,11 @@ async def chat(req: ChatRequest):
                 return {"answer": _format_eta_forecast_md(payload)}
 
         # 3) Second call — let model write the final prose from tool results
-        body_second = {
-            "messages": messages,
-            "temperature": 0,
-            "top_p": 1,
-            "presence_penalty": 0,
-            "frequency_penalty": 0,
-        }
+        body_second = {"messages": messages,
+        "temperature": 0,         # <-- deterministic
+        "top_p": 1,
+        "presence_penalty": 0,
+        "frequency_penalty": 0,}
         async with httpx.AsyncClient(timeout=120) as http:
             r2 = await http.post(url, params=params, headers=headers, json=body_second)
         if r2.status_code >= 400:

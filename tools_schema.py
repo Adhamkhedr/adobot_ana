@@ -462,36 +462,6 @@ TOOLS = [
   },
 
   {
-  "type": "function",
-  "function": {
-    "name": "find_items_by_tag",
-    "description": "Find work items that contain a given tag. Optionally scope by iteration.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "tag":       { "type": "string", "description": "Tag name, e.g., 'backend' or 'Blocked'" },
-        "iteration": { "type": "string", "description": "Optional iteration name or full path, e.g. 'Sprint 3' or 'App\\Release 1\\Sprint 3'" }
-      },
-      "required": ["tag"]
-    }
-  }
-},
-  {
-  "type": "function",
-  "function": {
-    "name": "find_work_items_by_title",
-    "description": "Search work items whose title contains the given text (all types).",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "title": { "type": "string", "description": "Exact or partial title, e.g., 'checkout'." }
-      },
-      "required": ["title"]
-    }
-  }
-},
-
-  {
     "type": "function",
     "function": {
       "name": "feature_or_epic_status",
