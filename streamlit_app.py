@@ -188,7 +188,8 @@ for m in st.session_state.messages:
                 vt = parse_velocity_trend_markdown(m["content"])
                 if vt:
                     sprints, values = zip(*vt)
-                    st.line_chart({"Velocity (SP)": list(values)}, x=list(sprints))
+                    df_line = pd.DataFrame({"Sprint": list(sprints), "Velocity (SP)": list(values)})
+                    st.line_chart(df_line, x="Sprint", y="Velocity (SP)")
         else:
             # user
             st.write(m["content"])

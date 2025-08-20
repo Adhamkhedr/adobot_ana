@@ -10,7 +10,8 @@ from tool_handlers import (
     items_in_qa_or_code_review, carried_over_items, stories_missing_acceptance_criteria,
     stories_without_estimates, unassigned_high_priority_stories, high_priority_stories,
     what_changed_since, assigned_work_items, assigned_stories, forecast_feature_completion,
-    forecast_feature_completion_by_title,
+    forecast_feature_completion_by_title, list_projects, list_teams, list_iterations, current_iteration,
+    list_areas, list_tags, list_work_item_types, counts_by_type,
 )
 
 TYPE_ALIASES = {
@@ -50,6 +51,16 @@ _DISPATCH = {
     "forecast_feature_completion":     forecast_feature_completion,
     "forecast_feature_completion_by_title": forecast_feature_completion_by_title,
     "carried_over_between_sprints":    carried_over_between_sprints,
+
+    # Directory / metadata tools (added)
+    "list_projects":                   list_projects,
+    "list_teams":                      list_teams,
+    "list_iterations":                 list_iterations,
+    "current_iteration":               current_iteration,
+    "list_areas":                      list_areas,
+    "list_tags":                       list_tags,
+    "list_work_item_types":            list_work_item_types,
+    "counts_by_type":                  counts_by_type,
 }
 
 async def execute_tool(
@@ -95,7 +106,8 @@ async def execute_tool(
         return await epics_with_unresolved_dependencies(**args)
 
     if name == "stories_not_updated_since":
-        return await stories_not_updated_since(**args, ado_base=ado_base, project=project, headers=headers)
+        # FIX: don't pass ado_base/project/headers; handler builds these internally
+        return await stories_not_updated_since(**args)
 
     # Default path
     fn = _DISPATCH.get(name)

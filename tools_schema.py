@@ -315,14 +315,15 @@ TOOLS = [
   },
 
   {
-    "type": "function",
-    "function": {
-      "name": "unassigned_high_priority_stories",
-      "description": "High-priority stories not assigned to any sprint.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "area_prefix": { "type": "string" }
+     "type": "function",
+     "function": {
+    "name": "unassigned_high_priority_stories",
+    "description": "High-priority (Priority = 1) user stories that are not assigned to anyone. Optional filters: iteration and/or area.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "iteration": { "type": "string", "description": "Optional iteration name or path, e.g., 'Sprint 2' or 'Chatbot\\Release 1\\Sprint 2'" },
+        "area_prefix": { "type": "string", "description": "Optional AreaPath prefix (UNDER ...)" }
         }
       }
     }
@@ -461,6 +462,103 @@ TOOLS = [
     }
   },
 
+  # ---- General / Directory / Metadata ----
+{
+  "type": "function",
+  "function": {
+    "name": "list_projects",
+    "description": "List all Azure DevOps projects visible to this PAT.",
+    "parameters": { "type": "object", "properties": {} }
+  }
+},
+{
+  "type": "function",
+  "function": {
+    "name": "list_teams",
+    "description": "List teams under the current (or specified) project.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "project": { "type": "string", "description": "Optional project name; defaults to env ADO_PROJECT." }
+      }
+    }
+  }
+},
+{
+  "type": "function",
+  "function": {
+    "name": "list_iterations",
+    "description": "List iterations for the project (flattened leaves by default).",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "depth": { "type": "integer", "default": 12 },
+        "flat": { "type": "boolean", "default": True }
+      }
+    }
+  }
+},
+{
+  "type": "function",
+  "function": {
+    "name": "current_iteration",
+    "description": "Resolve the current iteration path for a team (or the default project team).",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "team": { "type": "string", "description": "Optional team name; defaults to the project's default team." }
+      }
+    }
+  }
+},
+{
+  "type": "function",
+  "function": {
+    "name": "list_areas",
+    "description": "List leaf Area Paths for the current project.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "depth": { "type": "integer", "default": 8 }
+      }
+    }
+  }
+},
+{
+  "type": "function",
+  "function": {
+    "name": "list_tags",
+    "description": "List all tags used in this organization (via WIT tags API).",
+    "parameters": { "type": "object", "properties": {} }
+  }
+},
+{
+  "type": "function",
+  "function": {
+    "name": "list_work_item_types",
+    "description": "List available work item types in the current (or specified) project.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "project": { "type": "string" }
+      }
+    }
+  }
+},
+{
+  "type": "function",
+  "function": {
+    "name": "counts_by_type",
+    "description": "Counts of Epics/Features/Issues/Tasks/Bugs project-wide or within an iteration.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "iteration": { "type": "string", "description": "Optional: limit counts to a specific sprint." }
+      }
+    }
+  }
+},
+
   {
     "type": "function",
     "function": {
@@ -472,7 +570,7 @@ TOOLS = [
           "work_item_id": { "type": "integer" },
           "include_children": {
             "type": "boolean",
-            "default": True,
+            "default": False,
             "description": "If true, include child items (stories/issues)."
           },
           "include_parents": {
