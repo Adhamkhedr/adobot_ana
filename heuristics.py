@@ -47,8 +47,7 @@ async def try_blockers_by_team(q_raw, q_norm, ado_base, project, headers, fmt_bl
         return None
     from utils import extract_iteration
     it_hint = extract_iteration(q_raw, default="Sprint 1")
-    rows = await top_blockers_in_iteration(iteration=it_hint)
-
+    rows = await top_blockers_in_iteration(iteration=it_hint, ado_base=ado_base, project=project, headers=headers)
     leaf = it_hint.split("\\")[-1] if "\\" in it_hint else it_hint.title()
     return fmt_blockers_md(leaf, rows)
 

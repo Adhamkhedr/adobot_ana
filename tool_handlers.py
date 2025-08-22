@@ -3,11 +3,94 @@ from datetime import datetime, timedelta
 import os, base64
 import httpx
 import re
+import urllib.parse
 from ado_client import ADOClient
 from field_map import FIELD_MAP, labels_for
 
-ASYNC_TIMEOUT = 30
 # ---------- helpers for display/labels ----------
+# --- Team → AreaPath resolution (no hardcoding) -----------------------------
+def _ado_auth():
+    import base64, os
+    ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
+    token = ":" + os.environ["ADO_PAT"]
+    headers = {
+        "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
+        "Content-Type": "application/json",
+    }
+    return ADO_BASE, headers
+
+def _norm_team(s: str) -> str:
+    # normalize:
+    #   "Payments team", "payments", "PAYMENTS Team  ", "Chatbot\Payments"
+    # → "payments"
+    s = (s or "").strip()
+    s = s.replace("/", "\\")
+    if "\\" in s:              # if they gave "Project\Leaf", keep just the leaf
+        s = s.rsplit("\\", 1)[-1]
+    s = s.lower()
+    if s.endswith(" team"):
+        s = s[:-5].strip()
+    return s
+
+async def _find_team_in_project(project: str, team_like: str) -> dict | None:
+    """
+    Return the team object (has 'id' and 'name') that best matches team_like
+    within the given project. Prefers exact case-insensitive match, then
+    'contains', else None.
+    """
+    ADO_BASE, headers = _ado_auth()
+    proj_enc = urllib.parse.quote(project, safe="")
+    url = f"{ADO_BASE}/_apis/projects/{proj_enc}/teams?api-version=7.1"
+
+    import httpx
+    async with httpx.AsyncClient(timeout=30, headers=headers) as http:
+        r = await http.get(url)
+        r.raise_for_status()
+        teams = (r.json() or {}).get("value") or []
+
+    key = _norm_team(team_like)
+    exact = [t for t in teams if _norm_team(t.get("name", "")) == key]
+    if exact:
+        return exact[0]
+    contains = [t for t in teams if key and key in _norm_team(t.get("name", ""))]
+    return contains[0] if contains else None
+
+async def _resolve_team_to_area(team_like: str) -> str | None:
+    """
+    Use the Team Settings API to discover the team's AreaPath scope.
+    Tries defaultValue first; else first value (prefer includeChildren=True).
+    Returns a full AreaPath string or None if not found.
+    """
+    import os, httpx
+    project = os.environ["ADO_PROJECT"]
+    team_obj = await _find_team_in_project(project, team_like)
+    if not team_obj:
+        return None
+
+    ADO_BASE, headers = _ado_auth()
+    team_id = team_obj.get("id") or team_obj.get("name")
+
+    # Team field values (AreaPath scope)
+    url = f"{ADO_BASE}/{project}/{team_id}/_apis/work/teamsettings/teamfieldvalues?api-version=7.1"
+    async with httpx.AsyncClient(timeout=30, headers=headers) as http:
+        r = await http.get(url)
+        if r.is_error:
+            return None
+        data = r.json() or {}
+
+    # Prefer defaultValue if present
+    default_val = (data.get("defaultValue") or "").strip()
+    if default_val:
+        return default_val
+
+    # Else pick first value; prefer includeChildren=True
+    values = data.get("values") or []
+    values.sort(key=lambda v: (not v.get("includeChildren", False), v.get("value", "")))
+    if values:
+        return (values[0].get("value") or "").strip() or None
+
+    return None
+
 def _assignee_name(val):
     if isinstance(val, dict):
         return val.get("displayName") or val.get("uniqueName") or str(val)
@@ -47,6 +130,51 @@ def _has_tag(tags_field: Optional[str], wanted: str) -> bool:
     tokens = [t.strip().lower() for t in tags_field.split(";")]
     return wanted_norm in tokens
 
+async def _resolve_area_prefix(area_like: str) -> str | None:
+    """
+    Resolve a user-provided team/area hint to a full AreaPath.
+    Accepts short leaf names (e.g., 'Mobile Team'), case-insensitive,
+    and returns the full path (e.g., 'Chatbot\\Mobile Team').
+    """
+    ADO_BASE    = os.environ["ADO_BASE"].rstrip("/")
+    ADO_PROJECT = os.environ["ADO_PROJECT"]
+    token = ":" + os.environ["ADO_PAT"]
+    headers = {
+        "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
+        "Content-Type": "application/json",
+    }
+
+    url = f"{ADO_BASE}/{ADO_PROJECT}/_apis/wit/classificationnodes/areas"
+    params = {"api-version": "7.0", "$depth": "10"}
+
+    try:
+        async with httpx.AsyncClient(timeout=45, headers=headers) as http:
+            r = await http.get(url, params=params)
+            r.raise_for_status()
+            tree = r.json() or {}
+    except Exception:
+        return None
+
+    target = (area_like or "").strip().lower()
+
+    best = None
+
+    def walk(n):
+        nonlocal best
+        name = (n.get("name") or "").strip()
+        path = (n.get("path") or "").strip().replace("/", "\\")
+        kids = n.get("children") or []
+        # exact leaf-name match first (case-insensitive)
+        if name.lower() == target:
+            best = path
+        # also consider endswith matches: '\Mobile Team'
+        if not best and path.lower().endswith("\\" + target):
+            best = path
+        for c in kids:
+            walk(c)
+
+    walk(tree)
+    return best
 # Keep only built-in ADO fields; drop org-specific Custom.* fields to avoid 400s
 def _safe_fields(fields):
     if not fields:
@@ -54,7 +182,143 @@ def _safe_fields(fields):
     return [f for f in set(fields)
             if f.startswith("System.") or f.startswith("Microsoft.VSTS.")]
 
+# tool_handlers.py
 
+async def list_work_items(
+    team: Optional[str] = None,
+    iteration: Optional[str] = None,
+    work_item_type: Optional[str] = None,
+    state: Optional[str] = None,
+    limit: Optional[int] = 50,
+    include_closed: Optional[bool] = False,
+) -> Dict[str, Any]:
+    """
+    Always list concrete work items (never just counts).
+    Filters supported: team (AreaPath), iteration, type, state.
+
+    Team handling is resilient:
+      1) Try resolving a *team name* to its AreaPath via team settings.
+      2) If that fails, try treating the input as an *Area* hint (leaf or full path).
+      3) If it still fails but looks like a path (contains '\' or '/'), use it as-is.
+    """
+    project = os.environ["ADO_PROJECT"]
+    ado = ADOClient()
+
+    # ---------- Build WHERE ----------
+    where = "[System.TeamProject] = @project"
+
+    if team:
+        # 1) Preferred: resolve team name → AreaPath scope
+        team_area = await _resolve_team_to_area(team)
+
+        # 2) Fallback: treat input as an Area hint and resolve to full AreaPath
+        if not team_area:
+            hint_area = await _resolve_area_prefix(team)
+            if hint_area:
+                team_area = hint_area
+
+        # 3) Last resort: if it *looks* like a path, accept it as-is
+        if not team_area:
+            t = (team or "").strip().replace("/", "\\")
+            if "\\" in t:
+                team_area = t
+
+        if team_area:
+            where += f" AND [System.AreaPath] UNDER '{_q(team_area)}'"
+        else:
+            return {
+                "items": [],
+                "meta": {
+                    "note": f"Team '{team}' could not be resolved to an Area Path.",
+                    "total": 0,
+                    "returned": 0
+                }
+            }
+
+    if iteration:
+        it_path = await _resolve_iteration(iteration)
+        where += f" AND {_iter_filter(it_path)}"
+
+    if work_item_type:
+        where += f" AND [System.WorkItemType] = '{_q(work_item_type)}'"
+
+    if state:
+        where += f" AND [System.State] = '{_q(state)}'"
+    else:
+        if not include_closed:
+            where += " AND [System.State] NOT IN ('Done','Closed','Resolved')"
+
+    # ---------- Query ----------
+    wiql = f"SELECT [System.Id] FROM WorkItems WHERE {where} ORDER BY [System.ChangedDate] DESC"
+    ids = await ado.wiql(project, wiql) or []
+    total = len(ids)
+
+    if not ids:
+        return {"items": [], "meta": {"note": "No items match your filters.", "total": 0, "returned": 0}}
+
+    lim = max(1, int(limit or 50))
+    ids = ids[:lim]
+
+    fields = _safe_fields([
+        "System.Id","System.Title","System.WorkItemType","System.State",
+        "System.AssignedTo","System.AreaPath","System.IterationPath","System.ChangedDate"
+    ])
+    items = await ado.get_workitems(ids, fields)
+
+    rows = []
+    for it in items:
+        f = (it.get("fields", {}) or {})
+        rows.append({
+            "id": f.get("System.Id"),
+            "type": f.get("System.WorkItemType"),
+            "title": f.get("System.Title"),
+            "state": f.get("System.State"),
+            "assignee": _assignee_name(f.get("System.AssignedTo")),
+            "area": f.get("System.AreaPath"),
+            "iteration": f.get("System.IterationPath"),
+            "changed": f.get("System.ChangedDate"),
+        })
+
+    return {
+        "items": rows,
+        "meta": {"note": None, "total": total, "returned": len(rows)},
+    }
+
+
+
+# add this near other small helpers (top of file with imports available)
+async def _pat_identity_for_filter() -> tuple[str | None, str | None]:
+    """
+    Return (display_name, email) for the PAT owner, using connectionData + Graph.
+    Either may be None depending on org settings.
+    """
+    ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
+    token = ":" + os.environ["ADO_PAT"]
+    headers = {
+        "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
+        "Content-Type": "application/json",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=30, headers=headers) as http:
+            r = await http.get(
+                f"{ADO_BASE}/_apis/connectionData?connectOptions=IncludeServices"
+                "&lastChangeId=-1&lastChangeId64=-1"
+            )
+            if r.is_error:
+                return None, None
+            au = (r.json() or {}).get("authenticatedUser") or {}
+            disp = (au.get("providerDisplayName") or "").strip() or None
+            uid  = (au.get("id") or "").strip()
+            email = None
+            if uid:
+                g = await http.get(f"{ADO_BASE}/_apis/graph/users/{uid}?api-version=7.1-preview.1")
+                if not g.is_error:
+                    email = ((g.json() or {}).get("mailAddress") or "").strip() or None
+            return disp, email
+    except Exception:
+        return None, None
+
+_STORY_TYPES = ("Issue", "User Story")
 # ---------- iteration handling ----------
 def _clean_iter_path(p: str) -> str:
     """Normalize an Iteration Path for WIQL."""
@@ -124,28 +388,56 @@ async def _list_iterations(iteration_prefix: Optional[str] = None, depth: int = 
     return sorted(leaves)
 
 # --- Assigned items / stories ------------------------------------------
-async def assigned_work_items(iteration: str,
-                              assignee: Optional[str] = None,
-                              include_types: Optional[Sequence[str]] = None):
+async def assigned_work_items(
+    iteration: Optional[str] = None,
+    assignee: Optional[str] = None,
+    include_types: Optional[Sequence[str]] = None,
+):
     """
     Return list of work items assigned in a given iteration.
-    Default types: Issue, Task, Bug.
+
+    Defaults:
+      - iteration: current iteration of the project's default team (if not provided
+                   or looks like '@current'/'current sprint'/'this sprint')
+      - assignee : PAT owner (if None or 'me')
     """
     project = os.environ["ADO_PROJECT"]; ado = ADOClient()
 
-    it_path = await _resolve_iteration(iteration)
+    # ---- resolve iteration (default to current)
+    hint = (iteration or "").strip().lower()
+    if not hint or hint in {"@current", "current", "current sprint", "this sprint"}:
+        ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
+        token = ":" + os.environ["ADO_PAT"]
+        headers = {
+            "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
+            "Content-Type": "application/json",
+        }
+        it_path = await _resolve_current_iteration_path(project, None, ADO_BASE, headers)
+    else:
+        it_path = await _resolve_iteration(iteration)
+
+    # ---- types
     types = include_types or ["Issue", "Task", "Bug"]
 
-    # Build WIQL
+    # ---- resolve assignee (default to PAT owner)
+    who_filter = None
+    if assignee is None or (assignee or "").strip().lower() == "me":
+        disp, email = await _pat_identity_for_filter()
+        # Prefer email (stable) for CONTAINS; fall back to display name
+        who_filter = email or disp
+    else:
+        who_filter = assignee
+
+    # ---- Build WIQL
     type_list = ",".join(f"'{_q(t)}'" for t in types)
     where = (
         "[System.TeamProject] = @project "
         f"AND {_iter_filter(it_path)} "
         f"AND [System.WorkItemType] IN ({type_list})"
     )
-    if assignee:
-        # CONTAINS works well with display names; you can tighten to exact later if you want
-        where += f" AND [System.AssignedTo] CONTAINS '{_q(assignee)}'"
+    if who_filter:
+        # CONTAINS works well with display names or email
+        where += f" AND [System.AssignedTo] CONTAINS '{_q(who_filter)}'"
 
     wiql = f"""
     SELECT [System.Id]
@@ -168,7 +460,6 @@ async def assigned_work_items(iteration: str,
     for it in rows:
         f = it.get("fields", {}) or {}
         assigned_to = f.get("System.AssignedTo")
-        # ADO can return identity objects; displayName is friendlier if present
         if isinstance(assigned_to, dict):
             assigned = assigned_to.get("displayName") or assigned_to.get("uniqueName") or ""
         else:
@@ -178,7 +469,7 @@ async def assigned_work_items(iteration: str,
             "type": f.get("System.WorkItemType"),
             "title": f.get("System.Title"),
             "state": f.get("System.State"),
-            "assignee": assigned,
+            "assignee": assigned or "—",
             "iteration": f.get("System.IterationPath"),
             "area": f.get("System.AreaPath"),
         })
@@ -306,6 +597,278 @@ async def _resolve_iteration(iteration: str) -> str:
 
     return _clean_iter_path(q)
 
+# ===== Mission 1 + Mission 2 generic handlers =====
+
+async def list_projects() -> List[Dict[str, Any]]:
+    """
+    List all projects visible to the PAT.
+    """
+    ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
+    ADO_PAT  = os.environ["ADO_PAT"]
+    token = ":" + ADO_PAT
+    headers = {
+        "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
+        "Content-Type": "application/json",
+    }
+    url = f"{ADO_BASE}/_apis/projects?api-version=7.1"
+    async with httpx.AsyncClient(timeout=30, headers=headers) as http:
+        r = await http.get(url)
+        r.raise_for_status()
+        data = r.json() or {}
+    out: List[Dict[str, Any]] = []
+    for p in data.get("value", []):
+        out.append({
+            "id": p.get("id"),
+            "name": p.get("name"),
+            "state": p.get("state"),
+            "description": (p.get("description") or "").strip() or None,
+        })
+    return out
+
+
+async def list_teams(project: Optional[str] = None) -> List[Dict[str, Any]]:
+    """
+    List teams for a project (defaults to ADO_PROJECT). If no project is given,
+    list all teams in the organization.
+    """
+    import urllib.parse
+
+    ADO_BASE    = os.environ["ADO_BASE"].rstrip("/")
+    ADO_PROJECT = project or os.environ.get("ADO_PROJECT", "")
+    ADO_PAT     = os.environ["ADO_PAT"]
+
+    token = ":" + ADO_PAT
+    headers = {
+        "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
+        "Content-Type": "application/json",
+    }
+
+    if ADO_PROJECT:
+        proj_enc = urllib.parse.quote(ADO_PROJECT, safe="")
+        url = f"{ADO_BASE}/_apis/projects/{proj_enc}/teams?api-version=7.1"
+    else:
+        # org-wide teams
+        url = f"{ADO_BASE}/_apis/teams?api-version=7.1"
+
+    async with httpx.AsyncClient(timeout=30, headers=headers) as http:
+        r = await http.get(url)
+        r.raise_for_status()
+        data = r.json() or {}
+
+    out: List[Dict[str, Any]] = []
+    for t in data.get("value", []):
+        out.append({
+            "id": t.get("id"),
+            "name": t.get("name"),
+            "projectName": (t.get("projectName") 
+                            or (t.get("project") or {}).get("name") 
+                            or (ADO_PROJECT or "")),
+        })
+    return out
+
+
+async def list_iterations(iteration_prefix: Optional[str] = None, include_dates: bool = True) -> List[Dict[str, Any]]:
+    """
+    List iteration leaf paths in the project (optionally under a prefix).
+    If include_dates=True, enrich with start/finish from the classification tree.
+    """
+    leaves = await _list_iterations(iteration_prefix)
+
+    if not include_dates:
+        return [{"path": p, "name": p.split("\\")[-1]} for p in leaves]
+
+    # Pull the full tree once to map dates
+    ADO_BASE    = os.environ["ADO_BASE"].rstrip("/")
+    ADO_PROJECT = os.environ["ADO_PROJECT"]
+    ADO_PAT     = os.environ["ADO_PAT"]
+    token = ":" + ADO_PAT
+    headers = {
+        "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
+        "Content-Type": "application/json",
+    }
+    url = f"{ADO_BASE}/{ADO_PROJECT}/_apis/wit/classificationnodes/iterations?api-version=7.0&$depth=12"
+    async with httpx.AsyncClient(timeout=45, headers=headers) as http:
+        r = await http.get(url)
+        r.raise_for_status()
+        tree = r.json() or {}
+
+    # Build path -> (start, finish)
+    dates: Dict[str, tuple] = {}
+
+    def walk(n: Dict[str, Any]):
+        path = _clean_iter_path(n.get("path") or "")
+        attrs = (n.get("attributes") or {})
+        start = attrs.get("startDate")
+        finish = attrs.get("finishDate")
+        kids = n.get("children") or []
+        if not kids and path:
+            dates[path] = (start, finish)
+        for c in kids:
+            walk(c)
+
+    walk(tree)
+
+    out: List[Dict[str, Any]] = []
+    for p in leaves:
+        s, f = dates.get(p, (None, None))
+        out.append({"path": p, "name": p.split("\\")[-1], "start": s, "finish": f})
+    return out
+
+
+async def list_areas(area_prefix: Optional[str] = None, depth: int = 8) -> List[Dict[str, Any]]:
+    """
+    List area leaf paths; optionally only those UNDER a given prefix.
+    """
+    ADO_BASE    = os.environ["ADO_BASE"].rstrip("/")
+    ADO_PROJECT = os.environ["ADO_PROJECT"]
+    ADO_PAT     = os.environ["ADO_PAT"]
+    token = ":" + ADO_PAT
+    headers = {
+        "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
+        "Content-Type": "application/json",
+    }
+    url = f"{ADO_BASE}/{ADO_PROJECT}/_apis/wit/classificationnodes/areas?api-version=7.0&$depth={depth}"
+    async with httpx.AsyncClient(timeout=45, headers=headers) as http:
+        r = await http.get(url)
+        r.raise_for_status()
+        tree = r.json() or {}
+
+    leaves: List[str] = []
+
+    def walk(n: Dict[str, Any]):
+        kids = n.get("children") or []
+        path = (n.get("path") or "").strip()
+        if not kids and path:
+            leaves.append(path)
+        for c in kids:
+            walk(c)
+
+    walk(tree)
+    pref = _clean_iter_path(area_prefix or "")
+    if pref:
+        leaves = [p for p in leaves if p == pref or p.startswith(pref + "\\")]
+    return [{"path": p, "name": p.split("\\")[-1]} for p in sorted(leaves)]
+
+
+async def wiql_query(wiql: str, fields: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """
+    Run arbitrary WIQL (read-only) and return items with the requested or safe fields.
+    """
+    project = os.environ["ADO_PROJECT"]
+    ado = ADOClient()
+
+    ids = await ado.wiql(project, wiql)
+    want = fields or [
+        "System.Id","System.Title","System.WorkItemType","System.State",
+        "System.AssignedTo","System.AreaPath","System.IterationPath","System.ChangedDate"
+    ]
+    want = _safe_fields(want)
+    items = await ado.get_workitems(ids, want)
+
+    out: List[Dict[str, Any]] = []
+    for it in items:
+        f = it.get("fields", {}) or {}
+        out.append({
+            "id": f.get("System.Id"),
+            "title": f.get("System.Title"),
+            "type": f.get("System.WorkItemType"),
+            "state": f.get("System.State"),
+            "assignee": _assignee_name(f.get("System.AssignedTo")),
+            "area": f.get("System.AreaPath"),
+            "iteration": f.get("System.IterationPath"),
+            "changed": f.get("System.ChangedDate"),
+        })
+    return out
+
+
+async def count_work_items(
+    work_item_type: Optional[str] = None,
+    state: Optional[str] = None,
+    iteration: Optional[str] = None,
+    area_prefix: Optional[str] = None,
+    team: Optional[str] = None,
+    include_closed: Optional[bool] = False,   # NEW
+) -> Dict[str, Any]:
+    """
+    Count items with optional filters. If 'team' is omitted, return per-team grouping (AreaPath leaf).
+    If 'team' provided, return a single total and echo the team scope.
+    Default: exclude Done/Closed/Resolved unless include_closed=True.
+    """
+    project = os.environ["ADO_PROJECT"]
+    ado = ADOClient()
+
+    where = "[System.TeamProject] = @project"
+    if work_item_type:
+        where += f" AND [System.WorkItemType] = '{_q(work_item_type)}'"
+
+    if state:
+        where += f" AND [System.State] = '{_q(state)}'"
+    else:
+        # Default: exclude done/closed/resolved unless explicitly included
+        if not include_closed:
+            where += " AND [System.State] NOT IN ('Done','Closed','Resolved')"
+
+    if area_prefix:
+        where += f" AND [System.AreaPath] UNDER '{_q(area_prefix)}'"
+    if iteration:
+        it_path = await _resolve_iteration(iteration)
+        where += f" AND {_iter_filter(it_path)}"
+    if team:
+        where += f" AND [System.AreaPath] UNDER '{_q(team)}'"
+
+    wiql = f"SELECT [System.Id] FROM WorkItems WHERE {where}"
+    ids = await ado.wiql(project, wiql)
+
+    if team:
+        total = len(ids or [])
+        return {
+            "total": total,
+            "by_team": [{"team": team.split('\\')[-1], "count": total}],
+            "meta": {
+                "team_scope": team,
+                "filters": {
+                    "type": work_item_type, "state": state,
+                    "iteration": iteration, "area_prefix": area_prefix
+                },
+                "include_closed": bool(include_closed),   # carry the flag forward
+            },
+        }
+
+    if not ids:
+        return {
+            "total": 0,
+            "by_team": [],
+            "meta": {
+                "team_scope": "all",
+                "filters": {
+                    "type": work_item_type, "state": state,
+                    "iteration": iteration, "area_prefix": area_prefix
+                },
+                "include_closed": bool(include_closed),
+            },
+        }
+
+    want = ["System.Id", "System.AreaPath"]
+    rows = await ado.get_workitems(ids, want)
+    bucket: Dict[str, int] = {}
+    for it in rows:
+        f = it.get("fields", {}) or {}
+        leaf = (f.get("System.AreaPath") or "Unknown").rsplit("\\", 1)[-1]
+        bucket[leaf] = bucket.get(leaf, 0) + 1
+
+    by_team = [{"team": k, "count": v} for k, v in sorted(bucket.items(), key=lambda x: (-x[1], x[0]))]
+    return {
+        "total": len(ids),
+        "by_team": by_team,
+        "meta": {
+            "team_scope": "all",
+            "filters": {
+                "type": work_item_type, "state": state,
+                "iteration": iteration, "area_prefix": area_prefix
+            },
+            "include_closed": bool(include_closed),
+        },
+    }
 
 async def _get_iteration_node_by_path(iteration_like: str) -> Optional[dict]:
     """
@@ -593,8 +1156,7 @@ async def _resolve_single_by_title(title: str, allowed_types: List[str]) -> Opti
 
 # === Handlers ===
 
-# Treat both as "stories" to support Basic (Issue) and Agile (User Story)
-_STORY_TYPES = ("Issue", "User Story")
+
 
 # --- Delivery & Velocity ---
 # --- Delivery & Velocity ---
@@ -797,6 +1359,10 @@ async def commit_vs_completed_for_iteration(iteration: str, teams: Optional[List
 async def top_blockers_in_iteration(
     iteration: str,
     team: str | None = None,
+    *,
+    ado_base: str,
+    project: str,
+    headers: dict
 ) -> list[dict]:
     """
     Return items considered 'blocked' in a given iteration, grouped by team (AreaPath leaf).
@@ -807,15 +1373,6 @@ async def top_blockers_in_iteration(
     Never uses @current; we resolve iteration to a concrete path.
     """
     ado = ADOClient()
-
-    # env wiring (so the dispatcher doesn't need to pass these)
-    ado_base = os.environ["ADO_BASE"].rstrip("/")
-    project = os.environ["ADO_PROJECT"]
-    token = ":" + os.environ["ADO_PAT"]
-    headers = {
-        "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
-        "Content-Type": "application/json",
-    }
 
     # -- resolve iteration to a concrete path
     iter_path = await _resolve_iteration(iteration)
@@ -828,7 +1385,7 @@ async def top_blockers_in_iteration(
         "Microsoft.VSTS.CMMI.Blocked",     # CMMI
     ]
     existing_blocked_field = None
-    async with httpx.AsyncClient(timeout=ASYNC_TIMEOUT, headers=headers) as http:
+    async with httpx.AsyncClient(timeout=30, headers=headers) as http:
         for fname in blocked_fields_try:
             r = await http.get(f"{ado_base}/_apis/wit/fields/{fname}?api-version=7.0")
             if r.status_code == 200:
@@ -849,6 +1406,7 @@ async def top_blockers_in_iteration(
         where_parts.append(f"[{existing_blocked_field}] = True")
         blocker_condition = "boolean"
     else:
+        # try tags first; still AND additional text signals to reduce noise
         tag_clause = "([System.Tags] CONTAINS 'Blocked' OR [System.Tags] CONTAINS 'Impediment' OR [System.Tags] CONTAINS 'Blocker')"
         text_clause = "([System.Reason] CONTAINS 'block' OR [System.State] = 'Blocked')"
         where_parts.append(f"({tag_clause} OR {text_clause})")
@@ -880,7 +1438,9 @@ async def top_blockers_in_iteration(
     out = []
     for it in items:
         f = it.get("fields", {}) or {}
-        assignee = _assignee_name(f.get("System.AssignedTo"))
+        assignee = f.get("System.AssignedTo")
+        if isinstance(assignee, dict):
+            assignee = assignee.get("displayName") or assignee.get("uniqueName")
         out.append({
             "id": f.get("System.Id"),
             "title": f.get("System.Title"),
@@ -894,7 +1454,6 @@ async def top_blockers_in_iteration(
             "blocked_signal": blocker_condition,
         })
     return out
-
 
 async def epics_with_unresolved_dependencies(area_prefix: Optional[str] = None,
                                              iteration: Optional[str] = None):
@@ -1358,6 +1917,7 @@ async def stories_per_developer_in_iteration(iteration: str, team: Optional[str]
 # --- Scrum masters / hygiene ---
 # in tool_handlers.py (inside stories_not_updated_since)
 
+ASYNC_TIMEOUT = 30
 
 async def _resolve_current_iteration_path(project: str, team: str | None, ado_base: str, headers: dict):
     # 1) pick a team: use given team or the project’s default team via projects API
@@ -1391,6 +1951,10 @@ async def stories_not_updated_since(
     iteration: str | None,
     older_than_days: int = 3,
     team: str | None = None,
+    *,
+    ado_base: str,
+    project: str,
+    headers: dict
 ) -> list[dict]:
     """
     Issues (user stories) in Doing/In Progress that haven't changed in N+ days.
@@ -1399,15 +1963,6 @@ async def stories_not_updated_since(
     """
     ado = ADOClient()
     days = max(1, int(older_than_days or 3))
-
-    # env wiring (used by _resolve_current_iteration_path)
-    ado_base = os.environ["ADO_BASE"].rstrip("/")
-    project = os.environ["ADO_PROJECT"]
-    token = ":" + os.environ["ADO_PAT"]
-    headers = {
-        "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
-        "Content-Type": "application/json",
-    }
 
     # Resolve iteration path
     if _looks_like_current(iteration):
@@ -1427,7 +1982,7 @@ async def stories_not_updated_since(
     ORDER BY [System.ChangedDate] ASC
     """
     if team:
-        wiql = wiql.rstrip()
+        wiql = wiql.rstrip()  # just to be safe with trailing newline
         wiql = wiql.replace("ORDER BY", f" AND [System.AreaPath] UNDER '{_q(team)}'\nORDER BY")
 
     ids = await ado.wiql(project, wiql)
@@ -2017,180 +2572,3 @@ async def feature_or_epic_status(
         result["parents"] = sorted(prows, key=lambda r: (r["type"], r["id"] or 0))
 
     return result
-# ========= General “directory” lookups (projects/teams/iterations/areas/tags/types) =========
-
-def _ado_headers_from_env() -> dict:
-    token = ":" + os.environ["ADO_PAT"]
-    return {
-        "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
-        "Content-Type": "application/json",
-    }
-
-async def list_projects() -> List[Dict]:
-    """
-    All projects visible to the PAT. (Name, id, description, default team name)
-    """
-    ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
-    headers = _ado_headers_from_env()
-    url = f"{ADO_BASE}/_apis/projects?api-version=7.1"
-    async with httpx.AsyncClient(timeout=30, headers=headers) as http:
-        r = await http.get(url)
-    r.raise_for_status()
-    items = (r.json() or {}).get("value") or []
-    out = []
-    for p in items:
-        out.append({
-            "id": p.get("id"),
-            "name": p.get("name"),
-            "description": p.get("description"),
-            "default_team": (p.get("defaultTeam") or {}).get("name"),
-            "visibility": p.get("visibility"),
-            "url": p.get("url"),
-        })
-    return out
-
-async def list_teams(project: Optional[str] = None) -> List[Dict]:
-    """
-    Teams under the given project (defaults to ADO_PROJECT).
-    """
-    ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
-    ADO_PROJECT = project or os.environ["ADO_PROJECT"]
-    headers = _ado_headers_from_env()
-    url = f"{ADO_BASE}/_apis/projects/{ADO_PROJECT}/teams?api-version=7.1"
-    async with httpx.AsyncClient(timeout=30, headers=headers) as http:
-        r = await http.get(url)
-    r.raise_for_status()
-    items = (r.json() or {}).get("value") or []
-    return [{"id": t.get("id"), "name": t.get("name"), "description": t.get("description")} for t in items]
-
-async def list_iterations(depth: int = 12, flat: bool = True) -> List[Dict]:
-    """
-    Iterations tree for the current project; returns flattened leaves by default.
-    Each row: { path, name, startDate, finishDate, timeframe? }
-    """
-    ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
-    ADO_PROJECT = os.environ["ADO_PROJECT"]
-    headers = _ado_headers_from_env()
-    url = f"{ADO_BASE}/{ADO_PROJECT}/_apis/wit/classificationnodes/iterations"
-    params = {"api-version": "7.0", "$depth": str(depth)}
-    async with httpx.AsyncClient(timeout=45, headers=headers) as http:
-        r = await http.get(url, params=params)
-    r.raise_for_status()
-    tree = r.json() or {}
-
-    rows: List[Dict] = []
-
-    def walk(n: dict):
-        kids = n.get("children") or []
-        row = {
-            "path": (n.get("path") or "").strip(),
-            "name": (n.get("name") or "").strip(),
-            "startDate": ((n.get("attributes") or {}).get("startDate") or "").strip() or None,
-            "finishDate": ((n.get("attributes") or {}).get("finishDate") or "").strip() or None,
-            "timeFrame": ((n.get("attributes") or {}).get("timeFrame") or "").strip() or None,
-        }
-        if flat:
-            if not kids:
-                rows.append(row)
-        else:
-            row["children"] = []
-            for c in kids:
-                child = walk(c)
-                if child:
-                    row["children"].append(child)
-            rows.append(row)
-        return row
-
-    walk(tree)
-    if flat:
-        rows.sort(key=lambda r: (r["path"] or ""))
-    return rows
-
-async def current_iteration(team: Optional[str] = None) -> Dict:
-    """
-    Current iteration for a team (if team omitted, uses default project team).
-    """
-    ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
-    ADO_PROJECT = os.environ["ADO_PROJECT"]
-    headers = _ado_headers_from_env()
-    # re-use helper you already wrote
-    path = await _resolve_current_iteration_path(ADO_PROJECT, team, ADO_BASE, headers)
-    return {"team": team or "(default team)", "iteration_path": path, "leaf": path.split("\\")[-1]}
-
-async def list_areas(depth: int = 8) -> List[Dict]:
-    """
-    Areas tree (flattened leaves). Rows: { path, name }
-    """
-    ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
-    ADO_PROJECT = os.environ["ADO_PROJECT"]
-    headers = _ado_headers_from_env()
-    url = f"{ADO_BASE}/{ADO_PROJECT}/_apis/wit/classificationnodes/areas"
-    params = {"api-version": "7.0", "$depth": str(depth)}
-    async with httpx.AsyncClient(timeout=45, headers=headers) as http:
-        r = await http.get(url, params=params)
-    r.raise_for_status()
-    tree = r.json() or {}
-    out: List[Dict] = []
-
-    def walk(n):
-        kids = n.get("children") or []
-        path = (n.get("path") or "").strip()
-        name = (n.get("name") or "").strip()
-        if not kids and path:
-            out.append({"path": path, "name": name})
-        for c in kids:
-            walk(c)
-
-    walk(tree)
-    out.sort(key=lambda r: r["path"])
-    return out
-
-async def list_tags() -> List[str]:
-    """
-    All tags used in the project (WIT tags API).
-    """
-    ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
-    headers = _ado_headers_from_env()
-    url = f"{ADO_BASE}/_apis/wit/tags?api-version=7.0"
-    async with httpx.AsyncClient(timeout=30, headers=headers) as http:
-        r = await http.get(url)
-    r.raise_for_status()
-    vals = (r.json() or {}).get("value") or []
-    return sorted([(t.get("name") or "").strip() for t in vals if (t.get("name") or "").strip()])
-
-async def list_work_item_types(project: Optional[str] = None) -> List[str]:
-    """
-    Work item types available in this project (names only).
-    """
-    ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
-    ADO_PROJECT = project or os.environ["ADO_PROJECT"]
-    headers = _ado_headers_from_env()
-    url = f"{ADO_BASE}/{ADO_PROJECT}/_apis/wit/workitemtypes?api-version=7.0"
-    async with httpx.AsyncClient(timeout=30, headers=headers) as http:
-        r = await http.get(url)
-    r.raise_for_status()
-    vals = (r.json() or {}).get("value") or []
-    return [v.get("name") for v in vals if v.get("name")]
-
-async def counts_by_type(iteration: Optional[str] = None) -> List[Dict]:
-    """
-    Very lightweight counts of common types (Epic/Feature/Issue/Task/Bug) project-wide or in a sprint.
-    NOTE: WIQL has no COUNT, so we fetch IDs per type (fine for small demo data).
-    """
-    project = os.environ["ADO_PROJECT"]; ado = ADOClient()
-    types = ["Epic", "Feature", "Issue", "Task", "Bug"]
-    it_clause = ""
-    if iteration:
-        it_path = await _resolve_iteration(iteration)
-        it_clause = f" AND {_iter_filter(it_path)}"
-    rows: List[Dict] = []
-    for t in types:
-        wiql = f"""
-        SELECT [System.Id] FROM WorkItems
-        WHERE [System.TeamProject] = @project
-          AND [System.WorkItemType] = '{_q(t)}'
-          {it_clause}
-        """
-        ids = await ado.wiql(project, wiql)
-        rows.append({"type": t, "count": len(ids or [])})
-    return rows

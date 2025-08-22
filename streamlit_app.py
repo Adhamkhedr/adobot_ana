@@ -188,8 +188,13 @@ for m in st.session_state.messages:
                 vt = parse_velocity_trend_markdown(m["content"])
                 if vt:
                     sprints, values = zip(*vt)
-                    df_line = pd.DataFrame({"Sprint": list(sprints), "Velocity (SP)": list(values)})
-                    st.line_chart(df_line, x="Sprint", y="Velocity (SP)")
+                    # ---- FIX: build a DataFrame and reference column names for x/y
+                    chart_df = pd.DataFrame({
+                        "Sprint": list(sprints),
+                        "Velocity (SP)": [float(v) for v in values],
+                    })
+                    # Show the line chart using column names
+                    st.line_chart(chart_df, x="Sprint", y="Velocity (SP)")
         else:
             # user
             st.write(m["content"])

@@ -1,3 +1,4 @@
+# tools_schema.py
 TOOLS = [
   # ---- Delivery & Velocity / Trends ----
   {
@@ -18,7 +19,6 @@ TOOLS = [
       }
     }
   },
-
   {
     "type": "function",
     "function": {
@@ -36,7 +36,6 @@ TOOLS = [
       }
     }
   },
-
   {
     "type": "function",
     "function": {
@@ -97,7 +96,6 @@ TOOLS = [
       }
     }
   },
-
   {
     "type": "function",
     "function": {
@@ -112,7 +110,6 @@ TOOLS = [
       }
     }
   },
-
   {
     "type": "function",
     "function": {
@@ -144,39 +141,37 @@ TOOLS = [
       }
     }
   },
-
-
   {
-  "type": "function",
-  "function": {
-    "name": "forecast_feature_completion",
-    "description": "Forecast completion for a Feature/Story by ID: target sprint/date + risk (on track / at risk / blocked).",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "feature_like": {
-          "oneOf": [{"type": "integer"}, {"type": "string"}],
-          "description": "Work item ID (int) or title-like string."
-        }
-      },
-      "required": ["feature_like"]
+    "type": "function",
+    "function": {
+      "name": "forecast_feature_completion",
+      "description": "Forecast completion for a Feature/Story by ID: target sprint/date + risk (on track / at risk / blocked).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "feature_like": {
+            "oneOf": [{"type": "integer"}, {"type": "string"}],
+            "description": "Work item ID (int) or title-like string."
+          }
+        },
+        "required": ["feature_like"]
+      }
     }
-  }
-},
-{
-  "type": "function",
-  "function": {
-    "name": "forecast_feature_completion_by_title",
-    "description": "Forecast completion for a Feature/Story by TITLE.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "title": { "type": "string", "description": "Exact or partial title." }
-      },
-      "required": ["title"]
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "forecast_feature_completion_by_title",
+      "description": "Forecast completion for a Feature/Story by TITLE.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "description": "Exact or partial title." }
+        },
+        "required": ["title"]
+      }
     }
-  }
-},
+  },
 
   # ---- Resource & Team Insights ----
   {
@@ -212,7 +207,6 @@ TOOLS = [
       }
     }
   },
-
   {
     "type": "function",
     "function": {
@@ -228,7 +222,6 @@ TOOLS = [
       }
     }
   },
-
   {
     "type": "function",
     "function": {
@@ -249,7 +242,6 @@ TOOLS = [
       }
     }
   },
-
   {
     "type": "function",
     "function": {
@@ -265,8 +257,6 @@ TOOLS = [
       }
     }
   },
-
-
   {
     "type": "function",
     "function": {
@@ -298,7 +288,6 @@ TOOLS = [
       }
     }
   },
-
   {
     "type": "function",
     "function": {
@@ -313,38 +302,35 @@ TOOLS = [
       }
     }
   },
-
   {
-     "type": "function",
-     "function": {
-    "name": "unassigned_high_priority_stories",
-    "description": "High-priority (Priority = 1) user stories that are not assigned to anyone. Optional filters: iteration and/or area.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "iteration": { "type": "string", "description": "Optional iteration name or path, e.g., 'Sprint 2' or 'Chatbot\\Release 1\\Sprint 2'" },
-        "area_prefix": { "type": "string", "description": "Optional AreaPath prefix (UNDER ...)" }
+    "type": "function",
+    "function": {
+      "name": "unassigned_high_priority_stories",
+      "description": "High-priority stories (Priority = 1) that are unassigned to anyone; optional area/iteration filters.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "iteration": { "type": "string", "description": "Optional iteration name or path." },
+          "area_prefix": { "type": "string", "description": "Optional AreaPath prefix." }
         }
       }
     }
   },
-
- {
-  "type": "function",
-  "function": {
-    "name": "high_priority_stories",
-    "description": "List high-priority user stories (Priority = 1), optionally filtered by iteration, area, and/or assignee. Includes assigned and unassigned.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "iteration":   { "type": "string", "description": "Optional iteration name or path, e.g., 'Sprint 2' or 'Chatbot\\Release 1\\Sprint 2'" },
-        "area_prefix": { "type": "string", "description": "Optional AreaPath prefix to filter UNDER this area" },
-        "assignee":    { "type": "string", "description": "Optional display name or email substring to match AssignedTo" }
+  {
+    "type": "function",
+    "function": {
+      "name": "high_priority_stories",
+      "description": "List high-priority user stories (Priority = 1), optionally filtered by iteration, area, and/or assignee. Includes assigned and unassigned.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "iteration":   { "type": "string", "description": "Optional iteration name or path, e.g., 'Sprint 2' or 'Chatbot\\Release 1\\Sprint 2'" },
+          "area_prefix": { "type": "string", "description": "Optional AreaPath prefix to filter UNDER this area" },
+          "assignee":    { "type": "string", "description": "Optional display name or email substring to match AssignedTo" }
+        }
       }
     }
-  }
-},
-
+  },
 
   # ---- Convenience: human-friendly status by title ----
   {
@@ -375,7 +361,7 @@ TOOLS = [
     }
   },
 
-  # ---- Between Sprints (NEW) ----
+  # ---- Between Sprints ----
   {
     "type": "function",
     "function": {
@@ -399,7 +385,7 @@ TOOLS = [
     "type": "function",
     "function": {
       "name": "what_changed_since",
-      "description": "List of items changed since a given date, optionally filtered by project/team/iteration.",
+      "description": "List of items changed since a given date, optionally filtered by area/iteration.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -428,7 +414,6 @@ TOOLS = [
       }
     }
   },
-
   {
     "type": "function",
     "function": {
@@ -446,7 +431,6 @@ TOOLS = [
       }
     }
   },
-
   {
     "type": "function",
     "function": {
@@ -461,104 +445,6 @@ TOOLS = [
       }
     }
   },
-
-  # ---- General / Directory / Metadata ----
-{
-  "type": "function",
-  "function": {
-    "name": "list_projects",
-    "description": "List all Azure DevOps projects visible to this PAT.",
-    "parameters": { "type": "object", "properties": {} }
-  }
-},
-{
-  "type": "function",
-  "function": {
-    "name": "list_teams",
-    "description": "List teams under the current (or specified) project.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "project": { "type": "string", "description": "Optional project name; defaults to env ADO_PROJECT." }
-      }
-    }
-  }
-},
-{
-  "type": "function",
-  "function": {
-    "name": "list_iterations",
-    "description": "List iterations for the project (flattened leaves by default).",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "depth": { "type": "integer", "default": 12 },
-        "flat": { "type": "boolean", "default": True }
-      }
-    }
-  }
-},
-{
-  "type": "function",
-  "function": {
-    "name": "current_iteration",
-    "description": "Resolve the current iteration path for a team (or the default project team).",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "team": { "type": "string", "description": "Optional team name; defaults to the project's default team." }
-      }
-    }
-  }
-},
-{
-  "type": "function",
-  "function": {
-    "name": "list_areas",
-    "description": "List leaf Area Paths for the current project.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "depth": { "type": "integer", "default": 8 }
-      }
-    }
-  }
-},
-{
-  "type": "function",
-  "function": {
-    "name": "list_tags",
-    "description": "List all tags used in this organization (via WIT tags API).",
-    "parameters": { "type": "object", "properties": {} }
-  }
-},
-{
-  "type": "function",
-  "function": {
-    "name": "list_work_item_types",
-    "description": "List available work item types in the current (or specified) project.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "project": { "type": "string" }
-      }
-    }
-  }
-},
-{
-  "type": "function",
-  "function": {
-    "name": "counts_by_type",
-    "description": "Counts of Epics/Features/Issues/Tasks/Bugs project-wide or within an iteration.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "iteration": { "type": "string", "description": "Optional: limit counts to a specific sprint." }
-      }
-    }
-  }
-},
-
   {
     "type": "function",
     "function": {
@@ -582,5 +468,108 @@ TOOLS = [
         "required": ["work_item_id"]
       }
     }
-  }
+  },
+
+  # =======================
+  # NEW — Mission 1 General
+  # =======================
+  {
+    "type": "function",
+    "function": {
+      "name": "list_projects",
+      "description": "List all projects visible to the PAT.",
+      "parameters": { "type": "object", "properties": {} }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_teams",
+      "description": "List teams in the current project (or a given project).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": { "type": "string", "description": "Optional explicit project name. Defaults to ADO_PROJECT env." }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_iterations",
+      "description": "List all iteration paths (optionally under a prefix).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "iteration_prefix": { "type": "string", "description": "Optional path prefix, e.g., 'Release 1' or 'Chatbot\\Release 1'." },
+          "include_dates": { "type": "boolean", "default": True }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_areas",
+      "description": "List all leaf Area paths (optionally under a prefix).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "area_prefix": { "type": "string", "description": "Optional path prefix, e.g., 'Chatbot' or 'Chatbot\\Payments'." }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "count_work_items",
+      "description": "Count work items with optional filters; if no team is specified, returns per-team grouping (Mission 2).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "work_item_type": { "type": "string", "description": "Optional: 'Issue', 'Task', 'Bug', 'Feature', 'Epic'." },
+          "state": { "type": "string", "description": "Optional state filter, e.g., 'Active', 'Done'." },
+          "iteration": { "type": "string", "description": "Optional iteration name or path." },
+          "area_prefix": { "type": "string", "description": "Optional AreaPath filter (UNDER)." },
+          "team": { "type": "string", "description": "Optional explicit team AreaPath. If omitted: group by team." }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_work_items",
+      "description": "List work items with smart defaults (project-wide snapshot) or with optional filters.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "team": { "type": "string", "description": "AreaPath prefix or team path to filter UNDER." },
+          "iteration": { "type": "string", "description": "Iteration name or full IterationPath." },
+          "work_item_type": { "type": "string", "description": "Work item type (e.g., Bug, Task, Issue, User Story)." },
+          "state": { "type": "string", "description": "Exact state to include (overrides include_closed default)." },
+          "limit": { "type": "integer", "description": "Max items to return (default 50)." },
+          "include_closed": { "type": "boolean", "description": "Include closed/done states if true (default false)." }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "wiql_query",
+      "description": "Run an ad-hoc WIQL and return selected fields (safe, non-hardcoded).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "wiql": { "type": "string", "description": "Full WIQL SELECT ... FROM WorkItems WHERE ..." },
+          "fields": { "type": "array", "items": { "type": "string" }, "description": "Optional fields to return; defaults to a safe set." }
+        },
+        "required": ["wiql"]
+      }
+    }
+  },
 ]
