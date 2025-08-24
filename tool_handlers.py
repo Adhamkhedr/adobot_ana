@@ -6,6 +6,8 @@ import re
 import urllib.parse
 from ado_client import ADOClient
 from field_map import FIELD_MAP, labels_for
+from html import unescape
+
 
 # ---------- helpers for display/labels ----------
 # --- Team → AreaPath resolution (no hardcoding) -----------------------------
@@ -18,6 +20,12 @@ def _ado_auth():
         "Content-Type": "application/json",
     }
     return ADO_BASE, headers
+
+def _snippet(text: str, n: int = 140) -> str:
+    t = (text or "").strip()
+    if not t:
+        return ""
+    return t if len(t) <= n else (t[:n].rstrip() + "…")
 
 def _norm_team(s: str) -> str:
     # normalize:
@@ -96,6 +104,16 @@ def _assignee_name(val):
         return val.get("displayName") or val.get("uniqueName") or str(val)
     return val
 
+# add near your other small helpers
+def _truthy(x) -> bool:
+    if x is True:
+        return True
+    if isinstance(x, str) and x.strip().lower() in {"1","true","yes","y","on"}:
+        return True
+    if isinstance(x, (int, float)) and x != 0:
+        return True
+    return False
+
 def _rename_fields(wi_type: str, fields: dict) -> dict:
     labels = labels_for(wi_type)
     out = {}
@@ -129,6 +147,123 @@ def _has_tag(tags_field: Optional[str], wanted: str) -> bool:
     wanted_norm = wanted.strip().lower()
     tokens = [t.strip().lower() for t in tags_field.split(";")]
     return wanted_norm in tokens
+
+async def find_items_by_description(
+    text: str,
+    team: Optional[str] = None,
+    iteration: Optional[str] = None,
+    work_item_type: Optional[str] = None,
+    limit: int = 50,
+) -> list[dict]:
+    """
+    Search items whose Description contains a given text (case-insensitive).
+    Implementation: broad WIQL by scope (team/iteration/type), then client-side
+    substring filter on stripped description. Returns a small snippet.
+    """
+    project = os.environ["ADO_PROJECT"]
+    ado = ADOClient()
+
+    # --- scope WIQL (cannot reliably CONTAINS on long text fields) ---
+    where = "[System.TeamProject] = @project"
+    if team:
+        where += f" AND [System.AreaPath] UNDER '{_q(team)}'"
+    if iteration:
+        it_path = await _resolve_iteration(iteration)
+        where += f" AND {_iter_filter(it_path)}"
+    if work_item_type:
+        where += f" AND [System.WorkItemType] = '{_q(work_item_type)}'"
+
+    wiql = f"SELECT [System.Id] FROM WorkItems WHERE {where} ORDER BY [System.ChangedDate] DESC"
+    ids = await ado.wiql(project, wiql) or []
+    if not ids:
+        return []
+
+    # Keep it sane
+    ids = ids[: max(1, int(limit or 50)) * 3]  # fetch a bit more, filter down
+
+    fields = _safe_fields([
+        "System.Id","System.Title","System.WorkItemType","System.State",
+        "System.AssignedTo","System.AreaPath","System.IterationPath",
+        "System.Description",
+    ])
+    items = await ado.get_workitems(ids, fields)
+
+    needle = (text or "").strip().lower()
+    out: list[dict] = []
+    for it in items:
+        f = (it.get("fields") or {})
+        desc_txt = _html_to_text(f.get("System.Description")) if f.get("System.Description") else ""
+        if not needle or needle in desc_txt.lower():
+            out.append({
+                "id": f.get("System.Id"),
+                "type": f.get("System.WorkItemType"),
+                "title": f.get("System.Title"),
+                "state": f.get("System.State"),
+                "assignee": _assignee_name(f.get("System.AssignedTo")),
+                "area": f.get("System.AreaPath"),
+                "iteration": f.get("System.IterationPath"),
+                "snippet": _snippet(desc_txt, 140),
+            })
+        if len(out) >= int(limit or 50):
+            break
+
+    return out
+
+
+def _html_to_text(html: Any) -> str:
+    """
+    Convert ADO rich HTML descriptions to clean text:
+    - Newlines for common block tags (p/div/ul/ol/li/h1-6/table/tr/pre/br)
+    - Basic handling for table cells
+    - Strip remaining tags
+    - Decode HTML entities (incl. &nbsp;)
+    - Collapse whitespace/newlines
+    """
+    s = str(html or "")
+    if not s:
+        return ""
+
+    # Normalize many block-ish tags to newlines (opening or closing)
+    block_tags = r"(?:br|/?p|/?div|/?ul|/?ol|/?li|/?h[1-6]|/?table|/?tr|/?pre)"
+    s = re.sub(rf"(?is)<\s*{block_tags}\b[^>]*>", "\n", s)
+
+    # Separate table cells a bit so columns don't run together
+    s = re.sub(r"(?is)<\s*/?\s*(?:td|th)\b[^>]*>", " | ", s)
+
+    # Strip all remaining tags
+    s = re.sub(r"(?is)<[^>]+>", "", s)
+
+    # Decode entities and normalize non-breaking spaces
+    s = unescape(s).replace("\xa0", " ")
+
+    # Whitespace tidy-up
+    s = re.sub(r"[ \t]+", " ", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+
+    return s.strip()
+
+def _assignee_name(val) -> str:
+    """Return a displayable name from ADO AssignedTo (IdentityRef or string)."""
+    if not val:
+        return ""
+    if isinstance(val, dict):
+        # IdentityRef
+        return val.get("displayName") or val.get("uniqueName") or val.get("name") or ""
+    s = str(val).strip()  # "Jane Doe <jane@contoso.com>"
+    return re.sub(r"\s*<[^>]+>\s*$", "", s) or s
+
+def _ellipsize(s: str, limit: int = 600) -> str:
+    """
+    Trim long text at a word boundary and append an ellipsis.
+    """
+    s = (s or "").strip()
+    if len(s) <= limit:
+        return s
+    cut = s.rfind(" ", 0, limit)
+    if cut == -1:
+        cut = limit
+    return s[:cut].rstrip() + "…"
+
 
 async def _resolve_area_prefix(area_like: str) -> str | None:
     """
@@ -183,6 +318,66 @@ def _safe_fields(fields):
             if f.startswith("System.") or f.startswith("Microsoft.VSTS.")]
 
 # tool_handlers.py
+async def work_item_description_by_id(id: int, max_chars: int = 600) -> Dict[str, Any]:
+    """
+    Return ONLY the plain-text description for a work item by numeric ID.
+    - Strips ADO HTML → text
+    - Ellipsizes to max_chars (default 600)
+    """
+    ado = ADOClient()
+    fields = ["System.Id", "System.Title", "System.Description"]
+    items = await ado.get_workitems([id], fields)
+    if not items:
+        return {"error": f"Work item {id} not found."}
+
+    f = (items[0].get("fields") or {})
+    raw = f.get("System.Description") or ""
+    txt = _html_to_text(raw)
+    was_cut = len(txt) > int(max_chars or 600)
+    return {
+        "id": f.get("System.Id") or id,
+        "title": f.get("System.Title"),
+        "description": _ellipsize(txt, int(max_chars or 600)),
+        "truncated": was_cut,
+        "max_chars": int(max_chars or 600),
+    }
+
+
+async def work_item_description_by_title(
+    title: str,
+    preferred_types: Optional[List[str]] = None,
+    max_chars: int = 600,
+) -> Dict[str, Any]:
+    """
+    Return JUST the description of a work item resolved by TITLE.
+    - Cleans HTML to plain text
+    - Ellipsizes to max_chars (default 600)
+    - Works for Feature/Epic/Issue/User Story/Task/Bug
+    """
+    # Default preference order: Feature/Epic first, then stories, then others
+    types = preferred_types or ["Feature", "Epic", "Issue", "User Story", "Task", "Bug"]
+
+    wid = await _resolve_single_by_title(title, types)
+    if not wid:
+        return {"error": f"No work item found with a title like '{title}'."}
+
+    project = os.environ["ADO_PROJECT"]
+    ado = ADOClient()
+    fields = ["System.Id", "System.Title", "System.WorkItemType", "System.Description"]
+    items = await ado.get_workitems([wid], fields)
+    if not items:
+        return {"error": f"Work item {wid} not found."}
+
+    f = (items[0].get("fields") or {})
+    desc_html = f.get("System.Description") or ""
+    desc_txt = _ellipsize(_html_to_text(desc_html), max_chars) if desc_html else "—"
+
+    return {
+        "id": f.get("System.Id"),
+        "title": f.get("System.Title"),
+        "type": f.get("System.WorkItemType"),
+        "description": desc_txt,
+    }
 
 async def list_work_items(
     team: Optional[str] = None,
@@ -191,33 +386,96 @@ async def list_work_items(
     state: Optional[str] = None,
     limit: Optional[int] = 50,
     include_closed: Optional[bool] = False,
+    *,
+    # NEW description filters
+    has_description: Optional[bool] = None,
+    missing_description: Optional[bool] = None,
+    description_contains: Optional[str] = None,
+    snippet_chars: Optional[int] = 140,
 ) -> Dict[str, Any]:
     """
     Always list concrete work items (never just counts).
     Filters supported: team (AreaPath), iteration, type, state.
 
+    State rules:
+      - If 'state' is given, we interpret common synonyms and filter to ONLY those states.
+      - If 'state' is omitted, we exclude Done/Closed/Resolved unless include_closed=True.
+
     Team handling is resilient:
-      1) Try resolving a *team name* to its AreaPath via team settings.
-      2) If that fails, try treating the input as an *Area* hint (leaf or full path).
-      3) If it still fails but looks like a path (contains '\' or '/'), use it as-is.
+      1) Resolve a team name to its AreaPath via team settings.
+      2) Else resolve as an Area leaf/full path.
+      3) Else accept as-is if it looks like a path (contains a backslash).
+
+    NEW:
+      - has_description / missing_description  → filter by presence of Description
+      - description_contains                   → case-insensitive substring search in Description (client-side)
+      - snippet_chars                          → include a 'snippet' of Description when any description filter is used
     """
     project = os.environ["ADO_PROJECT"]
     ado = ADOClient()
+
+    # ---- local helpers -----------------------------------------------------
+    def _state_list(s: Optional[str]) -> Optional[list[str]]:
+        if not s:
+            return None
+        k = (s or "").strip().lower()
+        k = k.replace("in-flight", "in flight").replace("inflight", "in flight")
+        synonyms = {
+            "done": ["Done", "Closed", "Resolved"],
+            "closed": ["Closed", "Done", "Resolved"],
+            "resolved": ["Resolved", "Done", "Closed"],
+            "completed": ["Done", "Closed", "Resolved"],
+            "finished": ["Done", "Closed", "Resolved"],
+            "shipped": ["Done", "Closed", "Resolved"],
+            "doing": ["Doing", "In Progress"],
+            "in progress": ["In Progress", "Doing"],
+            "in flight": ["In Progress", "Doing"],
+            "active": ["In Progress", "Doing"],
+            "ongoing": ["In Progress", "Doing"],
+            "wip": ["In Progress", "Doing"],
+            "working on": ["In Progress", "Doing"],
+            "to do": ["To Do", "New"],
+            "todo": ["To Do", "New"],
+            "new": ["New", "To Do"],
+            "not started": ["To Do", "New"],
+            "not yet started": ["To Do", "New"],
+            "haven't started": ["To Do", "New"],
+            "hasn't started": ["To Do", "New"],
+            "haven't started yet": ["To Do", "New"],
+            "hasn't started yet": ["To Do", "New"],
+            "yet to start": ["To Do", "New"],
+            "not begun": ["To Do", "New"],
+            "unstarted": ["To Do", "New"],
+        }
+        if k in synonyms:
+            return synonyms[k]
+        for needle, mapped in [
+            ("in progress", ["In Progress", "Doing"]),
+            ("in flight", ["In Progress", "Doing"]),
+            ("working on", ["In Progress", "Doing"]),
+            ("not yet started", ["To Do", "New"]),
+            ("haven't started", ["To Do", "New"]),
+            ("hasn't started", ["To Do", "New"]),
+            ("yet to start", ["To Do", "New"]),
+        ]:
+            if needle in k:
+                return mapped
+        return [s]  # passthrough if no synonym match
+
+    # Are we going to use description fields?
+    desc_filter_used = bool(
+        (has_description is True) or (missing_description is True) or (description_contains or "").strip()
+    )
 
     # ---------- Build WHERE ----------
     where = "[System.TeamProject] = @project"
 
     if team:
-        # 1) Preferred: resolve team name → AreaPath scope
         team_area = await _resolve_team_to_area(team)
-
-        # 2) Fallback: treat input as an Area hint and resolve to full AreaPath
         if not team_area:
             hint_area = await _resolve_area_prefix(team)
             if hint_area:
                 team_area = hint_area
-
-        # 3) Last resort: if it *looks* like a path, accept it as-is
         if not team_area:
             t = (team or "").strip().replace("/", "\\")
             if "\\" in t:
@@ -231,7 +489,14 @@ async def list_work_items(
                 "meta": {
                     "note": f"Team '{team}' could not be resolved to an Area Path.",
                     "total": 0,
-                    "returned": 0
+                    "returned": 0,
+                    "filters": {
+                        "team": team, "iteration": iteration, "type": work_item_type,
+                        "state": state, "include_closed": bool(include_closed),
+                        "has_description": has_description,
+                        "missing_description": missing_description,
+                        "description_contains": description_contains,
+                    },
                 }
             }
 
@@ -242,11 +507,20 @@ async def list_work_items(
     if work_item_type:
         where += f" AND [System.WorkItemType] = '{_q(work_item_type)}'"
 
-    if state:
-        where += f" AND [System.State] = '{_q(state)}'"
+    # --- state logic (explicit vs default) ----------------------------------
+    default_note = None
+    state_list = _state_list(state)
+    if state_list:
+        if len(state_list) == 1:
+            where += f" AND [System.State] = '{_q(state_list[0])}'"
+        else:
+            csv = ",".join(f"'{_q(x)}'" for x in state_list)
+            where += f" AND [System.State] IN ({csv})"
     else:
         if not include_closed:
             where += " AND [System.State] NOT IN ('Done','Closed','Resolved')"
+            default_note = ("Showing open items only (Done/Closed/Resolved are hidden). "
+                            "To include completed items, say “include done” or set include_closed=true.")
 
     # ---------- Query ----------
     wiql = f"SELECT [System.Id] FROM WorkItems WHERE {where} ORDER BY [System.ChangedDate] DESC"
@@ -254,21 +528,51 @@ async def list_work_items(
     total = len(ids)
 
     if not ids:
-        return {"items": [], "meta": {"note": "No items match your filters.", "total": 0, "returned": 0}}
+        return {
+            "items": [],
+            "meta": {
+                "note": default_note or "No items match your filters.",
+                "total": 0,
+                "returned": 0,
+                "filters": {
+                    "team": team, "iteration": iteration, "type": work_item_type,
+                    "state": state, "include_closed": bool(include_closed),
+                    "has_description": has_description,
+                    "missing_description": missing_description,
+                    "description_contains": description_contains,
+                },
+            },
+        }
 
     lim = max(1, int(limit or 50))
     ids = ids[:lim]
 
+    # Fetch Description only when needed
     fields = _safe_fields([
         "System.Id","System.Title","System.WorkItemType","System.State",
-        "System.AssignedTo","System.AreaPath","System.IterationPath","System.ChangedDate"
+        "System.AssignedTo","System.AreaPath","System.IterationPath","System.ChangedDate",
+        *(["System.Description"] if desc_filter_used else []),
     ])
     items = await ado.get_workitems(ids, fields)
 
+    # ---------- client-side description filtering ----------
+    want_sub = (description_contains or "").strip().lower()
     rows = []
     for it in items:
         f = (it.get("fields", {}) or {})
-        rows.append({
+        desc_txt = ""
+        if desc_filter_used:
+            raw = f.get("System.Description")
+            desc_txt = _html_to_text(raw) if raw else ""
+
+        if has_description and not desc_txt.strip():
+            continue
+        if missing_description and desc_txt.strip():
+            continue
+        if want_sub and (want_sub not in desc_txt.lower()):
+            continue
+
+        row = {
             "id": f.get("System.Id"),
             "type": f.get("System.WorkItemType"),
             "title": f.get("System.Title"),
@@ -277,13 +581,27 @@ async def list_work_items(
             "area": f.get("System.AreaPath"),
             "iteration": f.get("System.IterationPath"),
             "changed": f.get("System.ChangedDate"),
-        })
+        }
+        if desc_filter_used and snippet_chars and int(snippet_chars) > 0:
+            row["snippet"] = _snippet(desc_txt, int(snippet_chars))
+
+        rows.append(row)
 
     return {
         "items": rows,
-        "meta": {"note": None, "total": total, "returned": len(rows)},
+        "meta": {
+            "note": default_note,
+            "total": total,
+            "returned": len(rows),
+            "filters": {
+                "team": team, "iteration": iteration, "type": work_item_type,
+                "state": state, "include_closed": bool(include_closed),
+                "has_description": has_description,
+                "missing_description": missing_description,
+                "description_contains": description_contains,
+            },
+        },
     }
-
 
 
 # add this near other small helpers (top of file with imports available)
@@ -388,65 +706,68 @@ async def _list_iterations(iteration_prefix: Optional[str] = None, depth: int = 
     return sorted(leaves)
 
 # --- Assigned items / stories ------------------------------------------
+# --- Assigned items / stories ------------------------------------------
 async def assigned_work_items(
     iteration: Optional[str] = None,
     assignee: Optional[str] = None,
     include_types: Optional[Sequence[str]] = None,
 ):
     """
-    Return list of work items assigned in a given iteration.
+    Return list of work items assigned to a person.
 
-    Defaults:
-      - iteration: current iteration of the project's default team (if not provided
-                   or looks like '@current'/'current sprint'/'this sprint')
-      - assignee : PAT owner (if None or 'me')
+    Iteration behavior:
+      - If `iteration` is a non-empty string:
+          • 'current' / 'this sprint' / '@current' => resolve to the team's current sprint
+          • otherwise => resolve to the concrete iteration path provided
+      - If `iteration` is None or "" => do NOT filter by iteration (project-wide).
+
+    `include_types` defaults to ["Issue", "Task", "Bug"].
     """
-    project = os.environ["ADO_PROJECT"]; ado = ADOClient()
+    project = os.environ["ADO_PROJECT"]
+    ado = ADOClient()
 
-    # ---- resolve iteration (default to current)
+    # ---- resolve iteration filter (optional)
+    it_path: Optional[str] = None
     hint = (iteration or "").strip().lower()
-    if not hint or hint in {"@current", "current", "current sprint", "this sprint"}:
-        ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
-        token = ":" + os.environ["ADO_PAT"]
-        headers = {
-            "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
-            "Content-Type": "application/json",
-        }
-        it_path = await _resolve_current_iteration_path(project, None, ADO_BASE, headers)
-    else:
-        it_path = await _resolve_iteration(iteration)
+    if hint:
+        if hint in {"@current", "current", "current sprint", "this sprint"}:
+            # only fetch current when explicitly requested
+            ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
+            token = ":" + os.environ["ADO_PAT"]
+            headers = {
+                "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
+                "Content-Type": "application/json",
+            }
+            it_path = await _resolve_current_iteration_path(project, None, ADO_BASE, headers)
+        else:
+            it_path = await _resolve_iteration(iteration)
 
     # ---- types
-    types = include_types or ["Issue", "Task", "Bug"]
+    types = list(include_types) if include_types else ["Issue", "Task", "Bug"]
+    type_list = ",".join(f"'{_q(t)}'" for t in types)
 
     # ---- resolve assignee (default to PAT owner)
-    who_filter = None
     if assignee is None or (assignee or "").strip().lower() == "me":
         disp, email = await _pat_identity_for_filter()
-        # Prefer email (stable) for CONTAINS; fall back to display name
         who_filter = email or disp
     else:
         who_filter = assignee
 
     # ---- Build WIQL
-    type_list = ",".join(f"'{_q(t)}'" for t in types)
-    where = (
-        "[System.TeamProject] = @project "
-        f"AND {_iter_filter(it_path)} "
-        f"AND [System.WorkItemType] IN ({type_list})"
-    )
+    where_parts = ["[System.TeamProject] = @project", f"[System.WorkItemType] IN ({type_list})"]
+    if it_path:
+        where_parts.append(_iter_filter(it_path))
     if who_filter:
-        # CONTAINS works well with display names or email
-        where += f" AND [System.AssignedTo] CONTAINS '{_q(who_filter)}'"
+        where_parts.append(f"[System.AssignedTo] CONTAINS '{_q(who_filter)}'")
 
     wiql = f"""
     SELECT [System.Id]
     FROM WorkItems
-    WHERE {where}
+    WHERE {' AND '.join(where_parts)}
     ORDER BY [System.State] ASC, [System.Id] ASC
     """
 
-    ids = await ado.wiql(project, wiql)
+    ids = await ado.wiql(project, wiql) or []
     if not ids:
         return []
 
@@ -458,18 +779,16 @@ async def assigned_work_items(
 
     out = []
     for it in rows:
-        f = it.get("fields", {}) or {}
+        f = (it.get("fields") or {})
         assigned_to = f.get("System.AssignedTo")
         if isinstance(assigned_to, dict):
-            assigned = assigned_to.get("displayName") or assigned_to.get("uniqueName") or ""
-        else:
-            assigned = assigned_to or ""
+            assigned_to = assigned_to.get("displayName") or assigned_to.get("uniqueName") or ""
         out.append({
             "id": f.get("System.Id"),
             "type": f.get("System.WorkItemType"),
             "title": f.get("System.Title"),
             "state": f.get("System.State"),
-            "assignee": assigned or "—",
+            "assignee": assigned_to or "—",
             "iteration": f.get("System.IterationPath"),
             "area": f.get("System.AreaPath"),
         })
@@ -787,24 +1106,65 @@ async def count_work_items(
     iteration: Optional[str] = None,
     area_prefix: Optional[str] = None,
     team: Optional[str] = None,
-    include_closed: Optional[bool] = False,   # NEW
+    include_closed: Optional[bool] = False,
 ) -> Dict[str, Any]:
     """
     Count items with optional filters. If 'team' is omitted, return per-team grouping (AreaPath leaf).
     If 'team' provided, return a single total and echo the team scope.
     Default: exclude Done/Closed/Resolved unless include_closed=True.
+
+    NOTE: understands natural state synonyms:
+      - "done"/"completed"/"closed"/"resolved"  -> Done|Closed|Resolved
+      - "in progress"/"doing"/"active"          -> In Progress|Doing
+      - "to do"/"not started"/"new"             -> To Do|New
     """
     project = os.environ["ADO_PROJECT"]
     ado = ADOClient()
+
+    def _state_list(s: Optional[str]) -> Optional[list[str]]:
+        if not s:
+            return None
+        k = (s or "").strip().lower()
+        synonyms = {
+            # completion-ish
+            "done": ["Done", "Closed", "Resolved"],
+            "completed": ["Done", "Closed", "Resolved"],
+            "closed": ["Closed", "Done", "Resolved"],
+            "resolved": ["Resolved", "Done", "Closed"],
+            "finished": ["Done", "Closed", "Resolved"],
+            "shipped": ["Done", "Closed", "Resolved"],
+            # in-progress-ish
+            "doing": ["Doing", "In Progress"],
+            "in progress": ["In Progress", "Doing"],
+            "in-progress": ["In Progress", "Doing"],
+            "active": ["In Progress", "Doing"],
+            "ongoing": ["In Progress", "Doing"],
+            "wip": ["In Progress", "Doing"],
+            # not-started-ish
+            "to do": ["To Do", "New"],
+            "todo": ["To Do", "New"],
+            "not started": ["To Do", "New"],
+            "not yet started": ["To Do", "New"],
+            "haven't started": ["To Do", "New"],
+            "hasn't started": ["To Do", "New"],
+            "yet to start": ["To Do", "New"],
+            "new": ["New", "To Do"],
+        }
+        return synonyms.get(k) or [s]  # passthrough if no synonym match
 
     where = "[System.TeamProject] = @project"
     if work_item_type:
         where += f" AND [System.WorkItemType] = '{_q(work_item_type)}'"
 
-    if state:
-        where += f" AND [System.State] = '{_q(state)}'"
+    # State filter: explicit list if provided, else default open-only (unless include_closed=True)
+    state_list = _state_list(state)
+    if state_list:
+        if len(state_list) == 1:
+            where += f" AND [System.State] = '{_q(state_list[0])}'"
+        else:
+            csv = ",".join(f"'{_q(x)}'" for x in state_list)
+            where += f" AND [System.State] IN ({csv})"
     else:
-        # Default: exclude done/closed/resolved unless explicitly included
         if not include_closed:
             where += " AND [System.State] NOT IN ('Done','Closed','Resolved')"
 
@@ -817,20 +1177,20 @@ async def count_work_items(
         where += f" AND [System.AreaPath] UNDER '{_q(team)}'"
 
     wiql = f"SELECT [System.Id] FROM WorkItems WHERE {where}"
-    ids = await ado.wiql(project, wiql)
+    ids = await ado.wiql(project, wiql) or []
 
     if team:
-        total = len(ids or [])
+        total = len(ids)
         return {
             "total": total,
-            "by_team": [{"team": team.split('\\')[-1], "count": total}],
+            "by_team": [{"team": (team or '').split('\\')[-1] or team, "count": total}],
             "meta": {
                 "team_scope": team,
                 "filters": {
                     "type": work_item_type, "state": state,
                     "iteration": iteration, "area_prefix": area_prefix
                 },
-                "include_closed": bool(include_closed),   # carry the flag forward
+                "include_closed": bool(include_closed),
             },
         }
 
@@ -1113,21 +1473,37 @@ async def find_work_items_by_title(title: str, types: Optional[List[str]] = None
       {type_filter}
     ORDER BY [System.ChangedDate] DESC
     """
+
     ids = await ado.wiql(project, wiql)
-    fields = ["System.Id","System.Title","System.WorkItemType","System.AreaPath","System.IterationPath","System.State"]
+    if not ids:
+        return []
+
+    # ⬇️ include AssignedTo so we can show who owns it
+    fields = [
+        "System.Id",
+        "System.Title",
+        "System.WorkItemType",
+        "System.AreaPath",
+        "System.IterationPath",
+        "System.State",
+        "System.AssignedTo",
+    ]
     items = await ado.get_workitems(ids, fields)
+
     out = []
-    for it in items:
-        f = it.get("fields", {})
+    for it in (items or []):
+        f = it.get("fields", {}) or {}
         out.append({
             "id": f.get("System.Id"),
             "type": f.get("System.WorkItemType"),
             "title": f.get("System.Title"),
             "state": f.get("System.State"),
+            "assignee": _assignee_name(f.get("System.AssignedTo")),  # <-- now populated
             "area": f.get("System.AreaPath"),
             "iteration": f.get("System.IterationPath"),
         })
     return out
+
 
 async def _resolve_single_by_title(title: str, allowed_types: List[str]) -> Optional[int]:
     """
@@ -2158,35 +2534,36 @@ async def unassigned_high_priority_stories(
 
 
 # NEW: high priority stories (Priority = 1), regardless of assignment
+# NEW: high priority stories (Priority = 1), regardless of assignment
 async def high_priority_stories(
-    iteration: str | None = None,
-    area_prefix: str | None = None,
-    assignee: str | None = None,
-):
+    iteration: Optional[str] = None,
+    area_prefix: Optional[str] = None,
+    assignee: Optional[str] = None,
+) -> list[dict]:
     """
-    Return user stories (Issues) with Priority = 1.
+    Return user stories (Issues/User Story) with Priority = 1.
     Optional filters:
       - iteration: include items in that sprint (supports short name like "Sprint 1" or full path)
       - area_prefix: only items UNDER this AreaPath
-      - assignee: if provided, restrict to items whose AssignedTo contains this text (display name or email)
+      - assignee: if provided, restrict to items whose AssignedTo contains this text
     """
-    project = os.environ["ADO_PROJECT"]; ado = ADOClient()
+    project = os.environ["ADO_PROJECT"]
+    ado = ADOClient()
 
-    # Stories in this org = "Issue" (Basic process)
-    # If you also want Bugs, add "Bug" to _STORY_TYPES — otherwise keep it stories-only.
-    types_csv = ",".join(f"'{t}'" for t in _STORY_TYPES)
+    # Support both Basic ("Issue") and Agile ("User Story")
+    story_types = ["Issue", "User Story"]
+    types_csv = ",".join(f"'{t}'" for t in story_types)
 
-    where = "[System.TeamProject] = @project"
-    where += f" AND [System.WorkItemType] IN ({types_csv})"
-    where += " AND [Microsoft.VSTS.Common.Priority] = 1"
-
+    where = (
+        "[System.TeamProject] = @project"
+        f" AND [System.WorkItemType] IN ({types_csv})"
+        " AND [Microsoft.VSTS.Common.Priority] = 1"
+    )
     if area_prefix:
         where += f" AND [System.AreaPath] UNDER '{_q(area_prefix)}'"
-
     if iteration:
         it_path = await _resolve_iteration(iteration)
         where += f" AND {_iter_filter(it_path)}"
-
     if assignee:
         # Flexible match on display name or email
         where += f" AND [System.AssignedTo] CONTAINS '{_q(assignee)}'"
@@ -2196,9 +2573,37 @@ async def high_priority_stories(
     if not ids:
         return []
 
-    # Map fields as "User Story" for table rendering (we use Issue in Basic)
-    items = await ado.get_workitems(ids, FIELD_MAP.get("User Story") or FIELD_MAP.get("Issue"))
-    return [_rename_fields("User Story", it.get("fields", {}) or {}) for it in items]
+    fields = [
+        "System.Id",
+        "System.WorkItemType",
+        "System.Title",
+        "System.State",
+        "System.AreaPath",
+        "System.IterationPath",
+        "System.AssignedTo",
+        "Microsoft.VSTS.Common.Priority",
+        "Microsoft.VSTS.Scheduling.StoryPoints",
+    ]
+    items = await ado.get_workitems(ids, fields)
+
+    rows = []
+    for it in items:
+        f = (it.get("fields") or {})
+        rows.append({
+            "id": f.get("System.Id"),
+            "type": f.get("System.WorkItemType"),
+            "title": f.get("System.Title"),
+            "state": f.get("System.State"),
+            "assignee": f.get("System.AssignedTo") or "—",
+            "area": f.get("System.AreaPath"),
+            "iteration": f.get("System.IterationPath"),
+            "priority": f.get("Microsoft.VSTS.Common.Priority"),
+            "story_points": f.get("Microsoft.VSTS.Scheduling.StoryPoints"),
+        })
+
+    rows.sort(key=lambda r: (r["iteration"] or "", r["id"] or 0))
+    return rows
+
 
 
 # --- Generic activity ---
@@ -2416,43 +2821,22 @@ async def feature_or_epic_status(
     Return status for a single work item (Feature/Epic/Issue/Task/Bug).
     - If include_children=True: add true children (forward hierarchy).
     - If include_parents=True: add true parents (reverse hierarchy).
-    NOTE: ADO batch API doesn't allow $expand=relations together with fields.
-          So we fetch relations first, then fetch fields in a second call.
+    NOTE: $expand=relations and fields are fetched in separate calls.
+          We fetch FIELDS first (to get description), and only fetch
+          RELATIONS if children/parents were requested.
     """
     project = os.environ["ADO_PROJECT"]
     ado = ADOClient()
 
-    ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
-    token = ":" + os.environ["ADO_PAT"]
-    headers = {
-        "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
-        "Content-Type": "application/json",
-    }
-
-    # ---------- 1) Fetch relations ONLY (no 'fields' with $expand) ----------
-    url = f"{ADO_BASE}/_apis/wit/workitems"
-    params_rel = {
-        "api-version": "7.0",
-        "ids": str(work_item_id),
-        "$expand": "relations",
-    }
-    async with httpx.AsyncClient(timeout=45, headers=headers) as http:
-        res = await http.get(url, params=params_rel)
-    if res.is_error:
-        raise RuntimeError(f"ADO batch {res.status_code}: {res.text}")
-
-    items = (res.json() or {}).get("value") or []
-    if not items:
-        raise RuntimeError(f"Work item {work_item_id} not found")
-    me_rel = items[0]  # contains relations
-
-    # ---------- 2) Fetch FIELDS in a separate call (no $expand) ----------
+    # ---------- 1) Fetch FIELDS (no $expand) ----------
     parent_fields = list({
         *FIELD_MAP["Feature"],
         *FIELD_MAP["Epic"],
         *FIELD_MAP["User Story"],
         *FIELD_MAP["Bug"],
         *FIELD_MAP["Task"],
+        "System.WorkItemType",
+        "System.Description",  # <-- ensure description is present
     })
     me_with_fields = await ado.get_workitems([work_item_id], parent_fields)
     fme = (me_with_fields[0] or {}).get("fields", {}) if me_with_fields else {}
@@ -2468,9 +2852,43 @@ async def feature_or_epic_status(
         "iteration": fme.get("System.IterationPath"),
     }
 
-    # If neither flag is set, return only the item info
+    # --- Description (clean + ellipsize) ---
+    try:
+        desc_html_me = fme.get("System.Description")
+        if desc_html_me:
+            result["description"] = _ellipsize(_html_to_text(desc_html_me), 1000)
+        else:
+            result["description"] = "—"
+    except Exception:
+        result["description"] = "—"
+
+    # If neither flag is set, return only the item info (avoid relations fetch)
     if not include_children and not include_parents:
         return result
+
+    # ---------- 2) Fetch RELATIONS ONLY (no fields, with $expand=relations) ----------
+    ADO_BASE = os.environ["ADO_BASE"].rstrip("/")
+    token = ":" + os.environ["ADO_PAT"]
+    headers = {
+        "Authorization": "Basic " + base64.b64encode(token.encode()).decode(),
+        "Content-Type": "application/json",
+    }
+
+    url = f"{ADO_BASE}/_apis/wit/workitems"
+    params_rel = {
+        "api-version": "7.0",
+        "ids": str(work_item_id),
+        "$expand": "relations",
+    }
+    async with httpx.AsyncClient(timeout=45, headers=headers) as http:
+        res = await http.get(url, params=params_rel)
+    if res.is_error:
+        raise RuntimeError(f"ADO batch {res.status_code}: {res.text}")
+
+    items = (res.json() or {}).get("value") or []
+    if not items:
+        raise RuntimeError(f"Work item {work_item_id} not found")
+    me_rel = items[0]  # contains relations
 
     # ---------- Split relations by direction ----------
     child_ids: list[int] = []

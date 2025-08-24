@@ -11,6 +11,7 @@ EPIC_ATTR = {
     "Priority":         "Microsoft.VSTS.Common.Priority",
     "State":            "System.State",
     "Reason":           "System.Reason",
+    "Assigned To":      "System.AssignedTo",
     "Created By":       "System.CreatedBy",
     "Creation date":    "System.CreatedDate",
     # Add customs only if they exist in your org:
@@ -31,19 +32,20 @@ FEATURE_ATTR = {
     "State":             "System.State",
     "Reason":            "System.Reason",
     "Priority":          "Microsoft.VSTS.Common.Priority",
+    "Assigned To":       "System.AssignedTo",
     "Created By":        "System.CreatedBy",
     "Creation date":     "System.CreatedDate",
     # Built-in effort field sometimes used on Features:
     "Effort":            "Microsoft.VSTS.Scheduling.Effort",
     # If your Feature truly has Story Points and you know the refname, add it:
     # "Story Points":    "Custom.StoryPoints",  # <-- replace with your actual refname if confirmed
-    # Remove/restore other customs as needed after confirming refnames.
 }
 
 # ===== USER STORY / ISSUE =====
 USER_STORY_ATTR = {
     "User story ID / Link": "System.Id",
     "User Story Name":      "System.Title",
+    "Description":          "System.Description",                      # <-- built-in; helpful for desc-only asks
     "Story Points":         "Microsoft.VSTS.Scheduling.StoryPoints",
     "Priority":             "Microsoft.VSTS.Common.Priority",
     "State":                "System.State",
@@ -65,6 +67,7 @@ USER_STORY_ATTR = {
 TASK_ATTR = {
     "Task ID / Link":     "System.Id",
     "Task Name":          "System.Title",
+    "Description":        "System.Description",                        # <-- built-in; optional but safe
     "Original Estimate":  "Microsoft.VSTS.Scheduling.OriginalEstimate",
     "Remaining":          "Microsoft.VSTS.Scheduling.RemainingWork",
     "Completed":          "Microsoft.VSTS.Scheduling.CompletedWork",
@@ -86,14 +89,15 @@ TASK_ATTR = {
 
 # ===== BUG =====
 BUG_ATTR = {
-    "ID":         "System.Id",
-    "Title":      "System.Title",
-    "State":      "System.State",
-    "Created":    "System.CreatedDate",
-    "Priority":   "Microsoft.VSTS.Common.Priority",
-    "Assignee":   "System.AssignedTo",
-    "Iteration":  "System.IterationPath",
-    "Area":       "System.AreaPath",
+    "ID":          "System.Id",
+    "Title":       "System.Title",
+    "Description": "System.Description",                              # <-- built-in; optional but safe
+    "State":       "System.State",
+    "Created":     "System.CreatedDate",
+    "Priority":    "Microsoft.VSTS.Common.Priority",
+    "Assignee":    "System.AssignedTo",
+    "Iteration":   "System.IterationPath",
+    "Area":        "System.AreaPath",
 }
 
 def labels_for(wi_type: str):

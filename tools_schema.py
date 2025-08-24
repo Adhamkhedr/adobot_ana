@@ -223,40 +223,53 @@ TOOLS = [
     }
   },
   {
-    "type": "function",
-    "function": {
-      "name": "assigned_work_items",
-      "description": "List (and implicitly count) work items assigned to a person in an iteration. Includes Issues, Tasks, and Bugs by default.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "iteration": { "type": "string", "description": "Iteration name or full path, e.g., 'Sprint 2' or 'Chatbot\\Release 1\\Sprint 2'" },
-          "assignee":  { "type": "string", "description": "Display name or email. If omitted, returns everyone’s items for that sprint." },
-          "include_types": {
-            "type": "array",
-            "items": { "type": "string" },
-            "description": "Work item types to include. Defaults to ['Issue','Task','Bug']."
-          }
+  "type": "function",
+  "function": {
+    "name": "assigned_work_items",
+    "description": "List (and implicitly count) work items assigned to a person. If 'iteration' is omitted, return items across ALL iterations (project-wide). Includes Issues, Tasks, and Bugs by default.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "iteration": {
+          "type": "string",
+          "description": "Optional iteration name or full path. Accepts 'current', 'this sprint', or '@current' to scope to the current sprint."
         },
-        "required": ["iteration"]
-      }
+        "assignee":  {
+          "type": "string",
+          "description": "Display name or email. Use 'me' to target the PAT user. If omitted, returns everyone’s items in the scope."
+        },
+        "include_types": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional work item types to include, e.g., ['Issue','Task','Bug'] (default)."
+        }
+      },
+      "required": []
     }
-  },
+  }
+},
   {
     "type": "function",
     "function": {
       "name": "assigned_stories",
-      "description": "List (and implicitly count) user stories (Issues only) assigned to a person in an iteration.",
+      "description": "List (and implicitly count) user stories (Issues) assigned to a person. If 'iteration' is omitted, return items across ALL iterations (project-wide).",
       "parameters": {
         "type": "object",
         "properties": {
-          "iteration": { "type": "string", "description": "Iteration name or full path, e.g., 'Sprint 1' or 'Chatbot\\Release 1\\Sprint 1'" },
-          "assignee":  { "type": "string", "description": "Display name or email. If omitted, returns everyone’s stories for that sprint." }
+          "iteration": {
+            "type": "string",
+            "description": "Optional iteration name or full path. Accepts 'current', 'this sprint', or '@current' to scope to the current sprint."
+          },
+          "assignee":  {
+            "type": "string",
+            "description": "Display name or email. Use 'me' to target the PAT user. If omitted, returns everyone’s stories in the scope."
+          }
         },
-        "required": ["iteration"]
+        "required": []
       }
     }
   },
+
   {
     "type": "function",
     "function": {
@@ -530,10 +543,11 @@ TOOLS = [
         "type": "object",
         "properties": {
           "work_item_type": { "type": "string", "description": "Optional: 'Issue', 'Task', 'Bug', 'Feature', 'Epic'." },
-          "state": { "type": "string", "description": "Optional state filter, e.g., 'Active', 'Done'." },
+          "state": { "type": "string", "description": "Optional state filter (e.g., 'Done', 'Doing', 'To Do'). If omitted, defaults to open-only unless include_closed=true." },
           "iteration": { "type": "string", "description": "Optional iteration name or path." },
           "area_prefix": { "type": "string", "description": "Optional AreaPath filter (UNDER)." },
-          "team": { "type": "string", "description": "Optional explicit team AreaPath. If omitted: group by team." }
+          "team": { "type": "string", "description": "Optional explicit team AreaPath. If omitted: group by team." },
+          "include_closed": { "type": "boolean", "description": "If true and no explicit state is given, include Done/Closed/Resolved in the count. Default false." }
         }
       }
     }
@@ -542,21 +556,85 @@ TOOLS = [
     "type": "function",
     "function": {
       "name": "list_work_items",
-      "description": "List work items with smart defaults (project-wide snapshot) or with optional filters.",
+      "description": "List work items with smart defaults (project-wide snapshot) or with optional filters, including description-based filters.",
       "parameters": {
         "type": "object",
         "properties": {
-          "team": { "type": "string", "description": "AreaPath prefix or team path to filter UNDER." },
-          "iteration": { "type": "string", "description": "Iteration name or full IterationPath." },
-          "work_item_type": { "type": "string", "description": "Work item type (e.g., Bug, Task, Issue, User Story)." },
-          "state": { "type": "string", "description": "Exact state to include (overrides include_closed default)." },
+          "team": { "type": "string", "description": "AreaPath prefix or team path to filter UNDER (team name also accepted)." },
+          "iteration": { "type": "string", "description": "Iteration name or full IterationPath (e.g., 'Sprint 3' or 'Project\\Release 1\\Sprint 3')." },
+          "work_item_type": { "type": "string", "description": "Work item type (e.g., 'Bug', 'Task', 'Issue', 'User Story')." },
+          "state": { "type": "string", "description": "ONLY return this state. Accepts friendly synonyms: 'Done' (~ Done/Closed/Resolved), 'Doing' (~ In Progress/Doing), 'To Do' (~ To Do/New)." },
           "limit": { "type": "integer", "description": "Max items to return (default 50)." },
-          "include_closed": { "type": "boolean", "description": "Include closed/done states if true (default false)." }
+          "include_closed": { "type": "boolean", "description": "If true (and no explicit state), include Done/Closed/Resolved. Default false." },
+          "has_description": { "type": "boolean", "description": "Only return items with a non-empty System.Description." },
+          "missing_description": { "type": "boolean", "description": "Only return items where System.Description is empty." },
+          "description_contains": { "type": "string", "description": "Case-insensitive substring to match in System.Description (server- or client-side filtered)." },
+          "snippet_chars": { "type": "integer", "default": 140, "description": "If description filtering is used, return a snippet of this many chars." }
         },
         "required": []
       }
     }
   },
+  {
+    "type": "function",
+    "function": {
+      "name": "work_item_description_by_title",
+      "description": "Return only the plain-text description for a work item resolved by TITLE.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string" },
+          "preferred_types": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Optional type preference order, e.g., ['Feature','Epic','Issue']"
+          },
+          "max_chars": {
+            "type": "integer",
+            "description": "Max characters for the description (ellipsized). Default 600."
+          }
+        },
+        "required": ["title"]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "work_item_description_by_id",
+      "description": "Return only the plain-text description for a work item by numeric ID.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer" },
+          "max_chars": {
+            "type": "integer",
+            "description": "Ellipsize to this many characters. Default 600."
+          }
+        },
+        "required": ["id"]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "find_items_by_description",
+      "description": "Search items whose Description contains a given text; optional filters.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "Substring or words to look for (case-insensitive)." },
+          "team": { "type": "string" },
+          "iteration": { "type": "string" },
+          "work_item_type": { "type": "string" },
+          "limit": { "type": "integer", "default": 50 }
+        },
+        "required": ["text"]
+      }
+    }
+  },
+
   {
     "type": "function",
     "function": {

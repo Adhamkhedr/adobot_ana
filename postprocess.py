@@ -17,6 +17,16 @@ def _latest_tool_payload(messages: List[Dict[str, Any]]) -> Any:
                 return None
     return None
 
+def _last_tool_args(tool_calls) -> Dict[str, Any]:
+    """Safely decode the arguments of the last tool call."""
+    if not tool_calls:
+        return {}
+    try:
+        raw = tool_calls[-1]["function"].get("arguments") or "{}"
+        return json.loads(raw)
+    except Exception:
+        return {}
+
 def _md_table(headers: list[str], rows: list[dict]) -> str:
     if not rows:
         return "_No results._"
@@ -26,10 +36,11 @@ def _md_table(headers: list[str], rows: list[dict]) -> str:
     return "\n".join([head, sep, body])
 
 def maybe_postprocess(tool_calls, messages, q_raw, q_norm) -> Optional[str]:
-    if len(tool_calls) != 1:
+    # Use the last tool call if there are multiple; bail if none
+    if not tool_calls:
         return None
 
-    tool_name = tool_calls[0]["function"]["name"]
+    tool_name = tool_calls[-1]["function"]["name"]
     payload = _latest_tool_payload(messages)
 
     # -------- existing rich renderers you already had --------
@@ -49,12 +60,12 @@ def maybe_postprocess(tool_calls, messages, q_raw, q_norm) -> Optional[str]:
                 out += "\n\n<sub>Debug: " + ", ".join(f"{k}={v}" for k, v in dbg.items()) + "</sub>"
             return out
 
+    # --- UPDATED: use actual tool args for who/iteration (no regex on user text) ---
     if tool_name in ("assigned_work_items", "assigned_stories") and isinstance(payload, list):
-        who = None
-        m_who = re.search(r"\bto\s+(me|[a-z0-9._-]+)\b", (q_norm or ""))
-        if m_who:
-            who = "me" if m_who.group(1) == "me" else m_who.group(1)
-        sprint = extract_iteration(q_raw, default=None)
+        args = _last_tool_args(tool_calls)
+        who = args.get("assignee") or None
+        # prefer the iteration passed to the tool, otherwise fall back to extracting from the question
+        sprint = (args.get("iteration") or extract_iteration(q_raw, default=None))
         noun = "work item" if tool_name == "assigned_work_items" else "story"
         return format_assigned_md(payload, who, sprint, noun)
 
@@ -62,6 +73,24 @@ def maybe_postprocess(tool_calls, messages, q_raw, q_norm) -> Optional[str]:
         return format_eta_forecast_md(payload)
 
     # ---------------- NEW renderers ----------------
+
+    # Plain description by TITLE (return description as-is, no headers)
+    if tool_name == "work_item_description_by_title":
+        if isinstance(payload, dict):
+            desc = payload.get("description")
+            return (desc or "").strip() or "_No description._"
+        if isinstance(payload, str):
+            return payload.strip() or "_No description._"
+        return "_No description._"
+
+    # Plain description by ID (same behavior as by title)
+    if tool_name == "work_item_description_by_id":
+        if isinstance(payload, dict):
+            desc = payload.get("description")
+            return (desc or "").strip() or "_No description._"
+        if isinstance(payload, str):
+            return payload.strip() or "_No description._"
+        return "_No description._"
 
     # General-purpose list with smart defaults (items or by-team summary)
     if tool_name == "list_work_items" and isinstance(payload, dict):
@@ -80,8 +109,13 @@ def maybe_postprocess(tool_calls, messages, q_raw, q_norm) -> Optional[str]:
                 lines.append(f"\n_Total items in scope: {total}_")
         # else show the concrete item rows
         elif payload.get("items"):
-            headers = ["id","type","title","state","assignee","area","iteration","changed"]
-            lines.append("**Work items**\n\n" + _md_table(headers, payload["items"]))
+            items = payload["items"]
+            # If any row includes a 'snippet' (from description filtering), show that column
+            if items and any("snippet" in r for r in items):
+                headers = ["id","type","title","snippet","state","assignee","area","iteration","changed"]
+            else:
+                headers = ["id","type","title","state","assignee","area","iteration","changed"]
+            lines.append("**Work items**\n\n" + _md_table(headers, items))
             if total is not None and returned is not None and returned < total:
                 lines.append(f"\n_Showing {returned} of {total}. Add more filters to narrow._")
         else:
@@ -243,7 +277,7 @@ def maybe_postprocess(tool_calls, messages, q_raw, q_norm) -> Optional[str]:
             "Area": r.get("Area") or r.get("area") or "",
             "Iteration": r.get("Iteration") or r.get("iteration") or "",
         } for r in payload]
-        return "**Potentially carried‑over items (created before sprint)**\n\n" + _md_table(headers, rows)
+        return "**Potentially carried-over items (created before sprint)**\n\n" + _md_table(headers, rows)
 
     # Stories missing acceptance criteria
     if tool_name == "stories_missing_acceptance_criteria" and isinstance(payload, list):
@@ -285,7 +319,7 @@ def maybe_postprocess(tool_calls, messages, q_raw, q_norm) -> Optional[str]:
             "Iteration": r.get("iteration", ""),
             "Story Points": r.get("story_points", ""),
         } for r in payload]
-        return "**Unassigned high‑priority stories (P1)**\n\n" + _md_table(headers, rows)
+        return "**Unassigned high-priority stories (P1)**\n\n" + _md_table(headers, rows)
 
     # High-priority stories (any assignment)
     if tool_name == "high_priority_stories" and isinstance(payload, list):
@@ -299,7 +333,7 @@ def maybe_postprocess(tool_calls, messages, q_raw, q_norm) -> Optional[str]:
             "Iteration": r.get("Iteration") or r.get("iteration") or "",
             "Story Points": r.get("Story Points") or r.get("story_points") or "",
         } for r in payload]
-        return "**High‑priority stories (P1)**\n\n" + _md_table(headers, rows)
+        return "**High-priority stories (P1)**\n\n" + _md_table(headers, rows)
 
     # Recent high priority bugs
     if tool_name == "recent_high_priority_bugs" and isinstance(payload, list):
@@ -314,7 +348,7 @@ def maybe_postprocess(tool_calls, messages, q_raw, q_norm) -> Optional[str]:
             "Iteration": r.get("iteration", ""),
             "Area": r.get("area", ""),
         } for r in payload]
-        return "**Recent high‑priority bugs**\n\n" + _md_table(headers, rows)
+        return "**Recent high-priority bugs**\n\n" + _md_table(headers, rows)
 
     # Find items by tag
     if tool_name == "find_items_by_tag" and isinstance(payload, list):
@@ -330,6 +364,21 @@ def maybe_postprocess(tool_calls, messages, q_raw, q_norm) -> Optional[str]:
             "Tags": r.get("tags", ""),
         } for r in payload]
         return "**Items with tag**\n\n" + _md_table(headers, rows)
+
+    # Find items by DESCRIPTION text (shows snippet)
+    if tool_name == "find_items_by_description" and isinstance(payload, list):
+        headers = ["ID", "Type", "Title", "Snippet", "State", "Assignee", "Area", "Iteration"]
+        rows = [{
+            "ID": r.get("id", ""),
+            "Type": r.get("type", ""),
+            "Title": r.get("title", ""),
+            "Snippet": r.get("snippet", ""),
+            "State": r.get("state", ""),
+            "Assignee": r.get("assignee", ""),
+            "Area": r.get("area", ""),
+            "Iteration": r.get("iteration", ""),
+        } for r in payload]
+        return "**Matches in Description**\n\n" + _md_table(headers, rows)
 
     # What changed since ...
     if tool_name == "what_changed_since" and isinstance(payload, list):

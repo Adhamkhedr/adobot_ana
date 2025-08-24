@@ -22,43 +22,23 @@ async def http_request(
     timeout: float = DEFAULT_TIMEOUT,
     raise_http_exception: bool = True,
 ) -> httpx.Response:
-    """
-    Single place to perform outbound HTTP (ADO, OpenAI, etc.).
-    - Keeps timeouts and error bubbling consistent.
-    - Returns httpx.Response (so downstream code is unchanged).
-    - If raise_http_exception and status >= 400: raises FastAPI HTTPException
-      with the upstream body (matches your current behavior).
-    """
     async with httpx.AsyncClient(timeout=timeout) as http:
         resp = await http.request(
-            method.upper(),
-            url,
-            headers=headers,
-            params=params,
-            json=json,
+            method.upper(), url, headers=headers, params=params, json=json,
         )
-
     if raise_http_exception and resp.status_code >= 400:
         raise HTTPException(resp.status_code, resp.text)
-
     return resp
 
 
 # ---------- ADO helpers ----------
 
 def ado_auth_header(pat: Optional[str] = None) -> Dict[str, str]:
-    """
-    Build Basic auth header for ADO using PAT (username is blank per ADO convention).
-    If pat is None, uses ADO_PAT from env (same behavior as your current code).
-    """
     token = ":" + (pat or os.getenv("ADO_PAT") or "")
     return {"Authorization": "Basic " + base64.b64encode(token.encode()).decode()}
 
 @contextmanager
 def override_ado_env(base: Optional[str], pat: Optional[str], project: Optional[str]):
-    """
-    Temporarily override ADO_* env vars for the duration of a with-block, then restore.
-    """
     keys = ["ADO_BASE", "ADO_PAT", "ADO_PROJECT"]
     old = {k: os.environ.get(k) for k in keys}
     try:
@@ -87,8 +67,8 @@ def normalize_terms(text: str) -> str:
     replacements = [
         (r"user stories", "issues"),
         (r"user story", "issue"),
-        (r"\bstory points\b", "story points"),  # keep label if present
-        (r"\bstory\b", "issue"),                # avoid hitting 'history'
+        (r"\bstory points\b", "story points"),
+        (r"\bstory\b", "issue"),  # \b prevents hitting 'history'
         (r"\bpbi\b", "issue"),
         (r"\brequirement\b", "issue"),
     ]
@@ -97,36 +77,39 @@ def normalize_terms(text: str) -> str:
         out = re.sub(pat, repl, out, flags=re.IGNORECASE)
     return out
 
-def _extract_iteration(text: str, default: str = "Sprint 1") -> str:
+def _normalize_path(path: str) -> str:
+    """Trim each segment; normalize 'sprint/iteration' spacing but keep user naming."""
+    segs = [s.strip().replace("/", "\\") for s in path.split("\\") if s.strip()]
+    return "\\".join(segs)
+
+def _extract_iteration(text: str, default: Optional[str] = None) -> Optional[str]:
     """
-    Normalize user text into a valid iteration label/path:
-    - 'sprint1'  -> 'Sprint 1'
-    - 'Release1\\Sprint2' -> 'Release 1\\Sprint 2'
-    - 'Chatbot\\Release1\\Sprint2' -> 'Chatbot\\Release 1\\Sprint 2'
+    Heuristic: pull an iteration reference from free text without hardcoding names.
+    Returns a best-effort string (e.g., 'Sprint 12', 'Release A\\Iteration 3', or a full path)
+    or `default`/None if not found.
+
+    Supported patterns (case-insensitive):
+      - any full path ending with '(Sprint|Iteration) <num>', e.g. 'Project\\Rel X\\Sprint 3'
+      - simple 'Sprint 3' or 'Iteration 3' (returns the exact matched phrase)
     """
     t = (text or "").strip()
 
-    # Full/partial path: [prefix\]ReleaseX\SprintY (spaces optional)
+    # Full/partial path that ends with Sprint/Iteration + number
     m_path = re.search(
-        r"(?:(?P<prefix>[A-Za-z0-9 _-]+)\\)?Release\s*(?P<rel>\d+)\\\s*Sprint\s*(?P<spr>\d+)",
-        t, flags=re.I
+        r"([A-Za-z0-9 _.-]+(?:\\[A-Za-z0-9 _.-]+)*)\\(?:Sprint|Iteration)\s*\d+\b",
+        t, flags=re.IGNORECASE
     )
     if m_path:
-        prefix = m_path.group("prefix")
-        rel = m_path.group("rel")
-        spr = m_path.group("spr")
-        parts = []
-        if prefix:
-            parts.append(prefix.replace("/", "\\").strip())
-        parts.append(f"Release {rel}")
-        parts.append(f"Sprint {spr}")
-        return "\\".join(parts)
+        return _normalize_path(m_path.group(0))
 
-    # Simple: sprintX
-    m_sprint = re.search(r"sprint\s*(\d+)", t, flags=re.I)
-    if m_sprint:
-        num = m_sprint.group(1)
-        return f"Sprint {num}"
+    # Simple: 'Sprint 12' or 'Iteration 7' — return as-is (preserves 'Sprint' vs 'Iteration')
+    m_simple = re.search(r"\b(?:Sprint|Iteration)\s*\d+\b", t, flags=re.IGNORECASE)
+    if m_simple:
+        # normalize internal spacing/case a bit
+        s = re.sub(r"\s+", " ", m_simple.group(0)).strip()
+        # Title-case the leading word only (Sprint/Iteration), keep number as-is
+        head, num = s.split(" ", 1)
+        return f"{head.title()} {num}"
 
     return default
 
@@ -144,7 +127,7 @@ def _md_table(rows: List[Dict[str, Any]], headers: List[str]) -> str:
 
 def _format_velocity_items_md(rows: List[Dict[str, Any]]) -> str:
     if not rows:
-        return "No completed Issues/User Stories found in that sprint."
+        return "No completed Issues/User Stories found in that iteration."
     hdr = "| ID | Title | Team | Story Points |\n|---:|-------|------|--------------:|"
     body = "\n".join(
         f"| {r.get('id','')} | {r.get('title','')} | {r.get('team','')} | {int(r.get('story_points') or 0)} |"

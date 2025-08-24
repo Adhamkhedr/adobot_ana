@@ -20,6 +20,15 @@ from heuristics import (
     try_blockers_by_team,
     try_velocity_trend,
     try_sprint_status,
+    try_description_of_single,             # description fast-paths
+    try_items_with_or_without_description, # description fast-paths
+    try_search_in_description,             # description fast-paths
+    try_developer_count,                   # NEW
+    try_assigned_items_to_person,
+    try_assignee_of_title,            # NEW
+    try_unassigned_high_priority_stories,
+    try_high_priority_stories,
+    
 )
 
 from tool_dispatch import TYPE_ALIASES, execute_tool
@@ -87,22 +96,46 @@ async def chat(req: ChatRequest):
     with override_ado_env(eff_base, eff_pat, eff_project):
         # --- Heuristic fast-paths (no LLM) ---
         answer = await try_tag_query(q_raw, q_norm)
-        if answer:
-            return {"answer": answer}
+        if answer: return {"answer": answer}
 
-        answer = await try_blockers_by_team(
-            q_raw, q_norm, eff_base, eff_project, headers_eff, format_blockers_by_team_md
-        )
-        if answer:
-            return {"answer": answer}
+        answer = await try_blockers_by_team(q_raw, q_norm, eff_base, eff_project, headers_eff, format_blockers_by_team_md)
+        if answer: return {"answer": answer}
 
         answer = await try_velocity_trend(q_raw, q_norm)
-        if answer:
-            return {"answer": answer}
+        if answer: return {"answer": answer}
 
         answer = await try_sprint_status(q_raw, q_norm, format_sprint_status_md)
-        if answer:
-            return {"answer": answer}
+        if answer: return {"answer": answer}
+
+        
+        # NEW — priority fast-paths
+        answer = await try_unassigned_high_priority_stories(q_raw, q_norm)
+        if answer: return {"answer": answer}
+
+        answer = await try_high_priority_stories(q_raw, q_norm)
+        if answer: return {"answer": answer}
+
+     
+        answer = await try_assignee_of_title(q_raw, q_norm)
+        if answer: return {"answer": answer}
+                      
+        # NEW — developers: count + names
+        answer = await try_developer_count(q_raw, q_norm)
+        if answer: return {"answer": answer}
+
+        # NEW — items assigned to a person (all iterations unless user says 'this/current sprint')
+        answer = await try_assigned_items_to_person(q_raw, q_norm)
+        if answer: return {"answer": answer}
+
+        # Description fast-paths
+        answer = await try_description_of_single(q_raw, q_norm)
+        if answer: return {"answer": answer}
+
+        answer = await try_items_with_or_without_description(q_raw, q_norm)
+        if answer: return {"answer": answer}
+
+        answer = await try_search_in_description(q_raw, q_norm)
+        if answer: return {"answer": answer}
 
         # --- LLM round 1: pick tools ---
         url = f"{OPENAI_ENDPOINT}/openai/deployments/{OPENAI_DEPLOYMENT_NAME}/chat/completions"
@@ -135,12 +168,12 @@ async def chat(req: ChatRequest):
             name = tc["function"]["name"]
             args = json.loads(tc["function"].get("arguments") or "{}")
 
-            # Normalize work item type args (same behavior)
+            # Normalize work item type args; never pass a bare 'type' to handlers
             wtype = (args.get("work_item_type") or args.get("type") or "").strip()
-            if wtype and wtype.lower() in TYPE_ALIASES:
-                canonical = TYPE_ALIASES[wtype.lower()]
-                args["work_item_type"] = canonical
-                args["type"] = canonical
+            if wtype:
+                canonical = TYPE_ALIASES.get(wtype.lower())
+                args["work_item_type"] = canonical or wtype
+            args.pop("type", None)
 
             try:
                 result = await execute_tool(
@@ -162,7 +195,7 @@ async def chat(req: ChatRequest):
                 "content": json.dumps(result, default=str)
             })
 
-        # Bubble up any tool error (unchanged behavior)
+        # Bubble up any tool error
         for m in reversed(messages):
             if m.get("role") == "tool":
                 try:
