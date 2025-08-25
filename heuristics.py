@@ -55,8 +55,65 @@ def _id_after(word: str, q: str) -> int | None:
     return int(m.group(1)) if m else None
 
 def _extract_team_like(q_norm: str) -> str | None:
-    m = re.search(r"\bunder\s+([^\n,]+)", q_norm) or re.search(r"\bfor\s+the\s+([^\n,]+)\s+team", q_norm)
-    return m.group(1).strip() if m else None
+    import re
+    s = " " + (q_norm or "") + " "
+
+    def _looks_like_timebox(txt: str) -> bool:
+        # anything that mentions sprint/iteration/release is NOT a team
+        return bool(re.search(r"\b(?:sprint|iteration|release)\b", txt, re.I))
+
+    # Try explicit forms first
+    patterns = [
+        # under <area> / under "<area>" [/ team]
+        r"\bunder\s*(?:the\s+)?(['\"]?)([A-Za-z0-9 _\\/-]+?)\1(?:\s+team\b)?(?=[\s,?.;]|$)",
+        # for the <area> team / for <area> team
+        r"\bfor\s*(?:the\s+)?(['\"]?)([A-Za-z0-9 _\\/-]+?)\1\s+team\b",
+        # for <area>   (no trailing 'team')
+        r"\bfor\s*(?:the\s+)?(['\"]?)([A-Za-z0-9 _\\/-]+?)\1(?=\s+(?:in|under|across|over|through|during|within|on|team|area)\b|[?,.;]|$)",
+        # in the <area> team
+        r"\bin\s*(?:the\s+)?(['\"]?)([A-Za-z0-9 _\\/-]+?)\1\s+team\b",
+    ]
+
+    val = None
+    for pat in patterns:
+        m = re.search(pat, s, re.I)
+        if not m:
+            continue
+        cand = (m.group(2) or "").strip()
+        cand = re.sub(r"\s+(?:team|area)\b", "", cand, flags=re.I).strip()
+        if cand and not _looks_like_timebox(cand):
+            val = cand
+            break
+
+    # Fallback: “… <area> team …” / “team <area>”
+    if not val:
+        m = re.search(r"\b(['\"]?)([A-Za-z0-9 _\\/-]{2,60})\1\s+team\b", s, re.I)
+        if m:
+            cand = (m.group(2) or "").strip()
+            if cand and not _looks_like_timebox(cand):
+                val = cand
+        elif not val:
+            m = re.search(r"\bteam\s+(['\"]?)([A-Za-z0-9 _\\/-]{2,60})\1\b", s, re.I)
+            if m:
+                cand = (m.group(2) or "").strip()
+                if cand and not _looks_like_timebox(cand):
+                    val = cand
+
+    if not val:
+        return None
+
+    # Final cleanup
+    val = re.split(r"\s+(?:in|for|under|across|over|through|during|within|on)\b", val, 1)[0]
+    val = val.strip(" '\"")
+    val = re.sub(r"\s{2,}", " ", val)
+
+    # Last guard: if result still looks like a timebox, drop it
+    if _looks_like_timebox(val):
+        return None
+
+    return val or None
+
+
 
 def _parse_dt(dt: str | None):
     if not dt:

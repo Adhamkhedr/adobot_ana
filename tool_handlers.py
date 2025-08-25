@@ -104,6 +104,48 @@ def _assignee_name(val):
         return val.get("displayName") or val.get("uniqueName") or str(val)
     return val
 
+# Team/Area normalization
+async def _normalize_team_to_area_prefix(team_like: str | None) -> str | None:
+    if not team_like:
+        return None
+    s = (team_like or "").strip(" '\"\t\r\n")
+    s = re.sub(r"(?i)\bteam\b", "", s).strip(" \\-/")
+    proj = os.environ.get("ADO_PROJECT", "") or ""
+
+    # If it already looks like a path, normalize and ensure it's prefixed with the project
+    if "\\" in s or "/" in s:
+        segs = [p.strip() for p in s.replace("/", "\\").split("\\") if p.strip()]
+        s_norm = "\\".join(segs)
+        if proj and not s_norm.lower().startswith(proj.lower() + "\\"):
+            s_norm = f"{proj}\\{s_norm}"
+        return s_norm
+
+    # Otherwise try to match an existing area
+    try:
+        areas = await list_areas(area_prefix=None)
+    except Exception:
+        areas = None
+
+    token = s.casefold()
+    best_exact = None
+    candidates = []
+    for a in (areas or []):
+        path = (a.get("path") or a.get("Path") or "").strip()
+        if not path:
+            continue
+        leaf = path.rsplit("\\", 1)[-1]
+        if token == leaf.casefold() or token == path.casefold():
+            best_exact = path
+            break
+        if token in leaf.casefold() or token in path.casefold():
+            candidates.append(path)
+    if best_exact:
+        return best_exact
+    if candidates:
+        candidates.sort(key=lambda p: (p.count("\\"), len(p)), reverse=True)
+        return candidates[0]
+    return f"{proj}\\{s}" if proj else s
+
 # add near your other small helpers
 def _truthy(x) -> bool:
     if x is True:
@@ -662,6 +704,20 @@ def _iter_filter(iteration: str) -> str:
     it = _clean_iter_path(iteration)
     return f"([System.IterationPath] = '{_q(it)}' OR [System.IterationPath] UNDER '{_q(it)}')"
 
+# --- AreaPath helper -------------------------------------------------
+def _area_predicate(prefix: str) -> str:
+    """
+    Normalize a user-supplied area like 'Payments' into a valid UNDER predicate.
+    If the project segment is missing, prefix it (Project\Payments).
+    """
+    proj = os.environ["ADO_PROJECT"]
+    ap = (prefix or "").strip().strip("\\")
+    if not ap:
+        return ""
+    # If user didn't include the project path, assume it's under the current project.
+    if "\\" not in ap and not ap.lower().startswith(proj.lower() + "\\"):
+        ap = f"{proj}\\{ap}"
+    return f"[System.AreaPath] UNDER '{_q(ap)}'"
 
 # ---------- iteration discovery ----------
 async def _list_iterations(iteration_prefix: Optional[str] = None, depth: int = 12) -> List[str]:
@@ -2491,15 +2547,19 @@ async def unassigned_high_priority_stories(
         " AND [System.AssignedTo] = ''"  # <-- unassigned check (no '= null')
     )
     if area_prefix:
-        where += f" AND [System.AreaPath] UNDER '{_q(area_prefix)}'"
+            pred = _area_predicate(area_prefix)
+            if pred:
+                where += f" AND {pred}"
     if iteration:
         it_path = await _resolve_iteration(iteration)
         where += f" AND {_iter_filter(it_path)}"
 
     wiql = f"SELECT [System.Id] FROM WorkItems WHERE {where}"
-    ids = await ado.wiql(project, wiql)
-    if not ids:
-        return []
+    try:
+        ids = await ado.wiql(project, wiql)
+    except Exception:
+        return []   # treat invalid AreaPath as "no results"
+
 
     fields = [
         "System.Id",
@@ -2560,7 +2620,10 @@ async def high_priority_stories(
         " AND [Microsoft.VSTS.Common.Priority] = 1"
     )
     if area_prefix:
-        where += f" AND [System.AreaPath] UNDER '{_q(area_prefix)}'"
+        pred = _area_predicate(area_prefix)
+        if pred:
+            where += f" AND {pred}"
+
     if iteration:
         it_path = await _resolve_iteration(iteration)
         where += f" AND {_iter_filter(it_path)}"
@@ -2569,9 +2632,10 @@ async def high_priority_stories(
         where += f" AND [System.AssignedTo] CONTAINS '{_q(assignee)}'"
 
     wiql = f"SELECT [System.Id] FROM WorkItems WHERE {where}"
-    ids = await ado.wiql(project, wiql)
-    if not ids:
-        return []
+    try:
+        ids = await ado.wiql(project, wiql)
+    except Exception:
+        return []   # treat invalid AreaPath as "no results"
 
     fields = [
         "System.Id",
