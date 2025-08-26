@@ -312,6 +312,173 @@ async def try_description_of_single(q_raw: str, q_norm: str):
 
     return None
 
+def _norm_title(t: str) -> str:
+    """Make titles comparable: case-insensitive, collapse spaces, unify dashes, singularize 'stories'."""
+    t = (t or "").strip().lower()
+    t = t.replace("–", "-").replace("—", "-")
+    t = re.sub(r"\s+", " ", t)              # collapse whitespace
+    t = re.sub(r"\bstories\b", "story", t)  # very light singularization
+    return t
+
+async def try_status_by_title_or_id(q_raw: str, q_norm: str):
+    """
+    Fast-path for 'status/info/details of/about <title or #id>'.
+    Works with:
+      - status of Checkout revamp feature
+      - tell me info about Test story for velocity issue
+      - status of #7 / status #7
+      - status of "Exact Title"
+    """
+    if not re.search(r"\b(status|state|tell me about|details?\s+of|info(?:rmation)?\s+about)\b", q_norm, re.I):
+        return None
+
+    # ---------- 1) Prefer explicit numeric ID ----------
+    m_id = re.search(r"\b#?(\d{1,8})\b", q_raw)
+    if m_id:
+        wid = int(m_id.group(1))
+
+        # Try rich Feature/Epic status first
+        try:
+            from tool_handlers import feature_or_epic_status
+            res = await feature_or_epic_status(
+                work_item_id=wid, include_children=True, include_parents=True
+            )
+            if isinstance(res, dict) and res.get("type") in ("Feature", "Epic"):
+                from utils import format_feature_status_md
+                return format_feature_status_md(res)
+        except Exception:
+            pass  # fall through to simple row lookup
+
+        # Generic row by ID via WIQL
+        from tool_handlers import wiql_query
+        wiql = (
+            "SELECT [System.Id],[System.WorkItemType],[System.Title],[System.State],"
+            " [System.AssignedTo],[System.AreaPath],[System.IterationPath],[System.ChangedDate] "
+            "FROM WorkItems WHERE [System.Id] = " + str(wid)
+        )
+        rows = await wiql_query(wiql=wiql)
+        if rows:
+            r = rows[0]
+            return (f"**{r.get('title','')}** (#{r.get('id','')} · {r.get('type','')})\n\n"
+                    f"_State_: {r.get('state','—')} · _Assignee_: {(r.get('assignee') or '—')} · "
+                    f"_Iteration_: {r.get('iteration','—')} · _Area_: {r.get('area','—')}")
+        return f"No work item found with ID **#{wid}**."
+
+    # ---------- 2) Title paths ----------
+    # (a) Quoted title stays literal
+    m_quoted = re.search(r"['\"]([^'\"]+)['\"]", q_raw)
+    if m_quoted:
+        title_like = m_quoted.group(1).strip()
+        type_hint = "feature" if re.search(r"\b(feature|epic)\b", q_norm, re.I) else None
+    else:
+        # (b) Unquoted: capture title before an optional type word
+        m_unquoted = (re.search(
+            r"\b(?:status|state|info(?:rmation)?|details?)\s+(?:of|about)\s+(.+?)\s+"
+            r"(feature|epic|issue|story|bug|task)\b", q_raw, re.I
+        ) or re.search(
+            r"\b(?:status|state)\s+(?:of\s+)?(.+?)\s+(feature|epic|issue|story|bug|task)\b",
+            q_raw, re.I
+        ))
+        if m_unquoted:
+            title_like = m_unquoted.group(1).strip(" '\"")
+            type_hint  = (m_unquoted.group(2) or "").lower()
+        else:
+            # (c) Very loose: take words after 'status of/about' up to punctuation
+            m_loose = re.search(
+                r"\b(?:status|state|info(?:rmation)?|details?)\s+(?:of|about)\s+([A-Za-z0-9 _./\\-]{2,80})",
+                q_raw, re.I
+            )
+            title_like = m_loose.group(1).strip(" '\"") if m_loose else None
+            type_hint = None
+
+    if not title_like:
+        return None  # let the LLM path handle it
+
+    # If explicitly Feature/Epic → rich renderer
+    if type_hint in ("feature", "epic") or re.search(r"\b(feature|epic)\b", q_norm, re.I):
+        from tool_handlers import feature_or_epic_status_by_title
+        res = await feature_or_epic_status_by_title(
+            title=title_like, include_children=True, include_parents=True
+        )
+        if isinstance(res, dict):
+            from utils import format_feature_status_md
+            return format_feature_status_md(res)
+        return f"No Feature/Epic found with a title like **{title_like}**."
+
+    # Otherwise: generic title lookup (Issue/Task/Bug/etc.)
+    from tool_handlers import find_work_items_by_title
+    rows = await find_work_items_by_title(title=title_like)
+    rows = rows or []
+    if not rows:
+        return f"No work item found with a title like **{title_like}**."
+
+    # --- NEW: prefer a type hint (issue/story/task/bug) when there are multiple matches
+    # Try to derive a type hint if we didn't capture one in the unquoted patterns
+    if not type_hint:
+        if re.search(r"\b(user\s*story|story|issue|pbi|requirement)\b", q_norm, re.I):
+            type_hint = "issue"
+        elif re.search(r"\b(bug|defect)\b", q_norm, re.I):
+            type_hint = "bug"
+        elif re.search(r"\btask\b", q_norm, re.I):
+            type_hint = "task"
+
+    def _norm_type_hint(th: str | None) -> str | None:
+        if not th:
+            return None
+        th = th.lower()
+        if th in ("issue", "story", "user story", "pbi", "requirement"):
+            return "Issue"
+        if th in ("bug", "defect"):
+            return "Bug"
+        if th == "task":
+            return "Task"
+        return None
+
+    norm_hint = _norm_type_hint(type_hint)
+    if norm_hint:
+        pref = [r for r in rows if (r.get("type") or "").lower() == norm_hint.lower()]
+        if len(pref) == 1:
+            r = pref[0]
+            return (f"**{r.get('title','')}** (#{r.get('id','')} · {r.get('type','')})\n\n"
+                    f"_State_: {r.get('state','—')} · _Assignee_: {(r.get('assignee') or '—')} · "
+                    f"_Iteration_: {r.get('iteration','—')} · _Area_: {r.get('area','—')}")
+        if pref:
+            rows = pref  # narrow the candidate list if multiple remain
+
+    # --- NEW: prefer an exact title match (case-insensitive)
+    exact = [r for r in rows if _norm_title(r.get("title", "")) == _norm_title(title_like)]
+
+    if len(exact) == 1:
+        r = exact[0]
+        return (f"**{r.get('title','')}** (#{r.get('id','')} · {r.get('type','')})\n\n"
+                f"_State_: {r.get('state','—')} · _Assignee_: {(r.get('assignee') or '—')} · "
+                f"_Iteration_: {r.get('iteration','—')} · _Area_: {r.get('area','—')}")
+
+    # Single remaining row after filters
+    if len(rows) == 1:
+        r = rows[0]
+        return (f"**{r.get('title','')}** (#{r.get('id','')} · {r.get('type','')})\n\n"
+                f"_State_: {r.get('state','—')} · _Assignee_: {(r.get('assignee') or '—')} · "
+                f"_Iteration_: {r.get('iteration','—')} · _Area_: {r.get('area','—')}")
+
+    # Disambiguate a few matches
+    def _tbl(headers, rows_):
+        lines = ["| " + " | ".join(headers) + " |",
+                 "| " + " | ".join(["---"] * len(headers)) + " |"]
+        for rr in rows_:
+            lines.append("| " + " | ".join(str(rr.get(h, "")) for h in headers) + " |")
+        return "\n".join(lines)
+
+    headers = ["ID", "Type", "Title", "State", "Assignee", "Iteration"]
+    tbl_rows = [{
+        "ID": r.get("id",""), "Type": r.get("type",""), "Title": r.get("title",""),
+        "State": r.get("state",""), "Assignee": (r.get("assignee") or "—"),
+        "Iteration": r.get("iteration","")
+    } for r in rows[:8]]
+
+    return "**Did you mean one of these?**\n\n" + _tbl(headers, tbl_rows)
+
+
 async def try_items_with_or_without_description(q_raw: str, q_norm: str):
     # Normalize unicode hyphens and work with a normalized copy
     norm = (

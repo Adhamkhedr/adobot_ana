@@ -61,21 +61,50 @@ TYPE_ALIASES = {
 }
 
 def normalize_terms(text: str) -> str:
-    """Light normalization so we query Basic orgs correctly (User Story → Issue)."""
+    """
+    Light normalization so we query Basic orgs correctly (User Story → Issue),
+    BUT never touch text inside single/double quotes (literal titles).
+    """
     if not text:
         return text
+
+    # find quoted ranges
+    quoted: list[tuple[int,int]] = []
+    i, n, q = 0, len(text), None
+    start = None
+    while i < n:
+        ch = text[i]
+        if q is None and ch in ("'", '"'):
+            q = ch; start = i
+        elif q is not None and ch == q:
+            quoted.append((start, i))  # inclusive bounds
+            q = None; start = None
+        i += 1
+
+    def in_quoted(span: tuple[int,int]) -> bool:
+        a, b = span
+        for qa, qb in quoted:
+            if a >= qa and b <= qb:
+                return True
+        return False
+
+    # apply replacements only outside quotes
     replacements = [
-        (r"user stories", "issues"),
-        (r"user story", "issue"),
-        (r"\bstory points\b", "story points"),
-        (r"\bstory\b", "issue"),  # \b prevents hitting 'history'
+        (r"\buser stories\b", "issues"),
+        (r"\buser story\b", "issue"),
         (r"\bpbi\b", "issue"),
         (r"\brequirement\b", "issue"),
+        (r"\bstory points\b", "story points"),
+        (r"\bstory\b", "issue"),   # OK because we skip quoted regions
     ]
+
     out = text
     for pat, repl in replacements:
-        out = re.sub(pat, repl, out, flags=re.IGNORECASE)
+        def _sub(m):
+            return m.group(0) if in_quoted(m.span()) else repl
+        out = re.sub(pat, _sub, out, flags=re.IGNORECASE)
     return out
+
 
 def _normalize_path(path: str) -> str:
     """Trim each segment; normalize 'sprint/iteration' spacing but keep user naming."""

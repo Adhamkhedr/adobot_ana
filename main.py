@@ -28,6 +28,7 @@ from heuristics import (
     try_assignee_of_title,            # NEW
     try_unassigned_high_priority_stories,
     try_high_priority_stories,
+    try_status_by_title_or_id
     
 )
 
@@ -132,6 +133,9 @@ async def chat(req: ChatRequest):
         if answer: return {"answer": answer}
 
         answer = await try_items_with_or_without_description(q_raw, q_norm)
+        if answer: return {"answer": answer}
+
+        answer = await try_status_by_title_or_id(q_raw, q_norm)
         if answer: return {"answer": answer}
 
         answer = await try_search_in_description(q_raw, q_norm)
