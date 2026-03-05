@@ -27,7 +27,7 @@ def _last_tool_args(tool_calls) -> Dict[str, Any]:
     except Exception:
         return {}
 
-def _md_table(headers: list[str], rows: list[dict]) -> str:
+def _md_table(headers: List[str], rows: List[dict]) -> str:
     if not rows:
         return "_No results._"
     head = "| " + " | ".join(headers) + " |"
@@ -98,7 +98,7 @@ def maybe_postprocess(tool_calls, messages, q_raw, q_norm) -> Optional[str]:
         note = meta.get("note")
         total = meta.get("total")
         returned = meta.get("returned")
-        lines: list[str] = []
+        lines: List[str] = []
         note_added = False
 
         # if by_team exists, show the summary table

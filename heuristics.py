@@ -3,6 +3,7 @@ import re,os
 import httpx
 from datetime import datetime, timezone
 from collections import Counter
+from typing import List, Optional
 
 from tool_handlers import (
     # existing
@@ -36,7 +37,7 @@ def _extract_iteration_from_raw(extract_iteration, q_raw, default=None):
     return extract_iteration(q_raw, default=default)
 
 
-def _md_table(headers: list[str], rows: list[dict]) -> str:
+def _md_table(headers: List[str], rows: List[dict]) -> str:
     if not rows:
         return "_No results._"
     head = "| " + " | ".join(headers) + " |"
@@ -44,17 +45,17 @@ def _md_table(headers: list[str], rows: list[dict]) -> str:
     body = "\n".join("| " + " | ".join(str(r.get(h, "")) for h in headers) + " |" for r in rows)
     return "\n".join([head, sep, body])
 
-def _quoted_or_after(word: str, q: str) -> str | None:
+def _quoted_or_after(word: str, q: str) -> Optional[str]:
     # matches: description of "X", description: 'X', desc "X"
     m = re.search(rf"{word}\s*(?:of|for|:)?\s*['\"]([^'\"]+)['\"]", q, re.I)
     return m.group(1).strip() if m else None
 
-def _id_after(word: str, q: str) -> int | None:
+def _id_after(word: str, q: str) -> Optional[int]:
     # matches: description of #12345, desc 12345
     m = re.search(rf"{word}\s*(?:of|for)?\s*#?(\d+)\b", q, re.I)
     return int(m.group(1)) if m else None
 
-def _extract_team_like(q_norm: str) -> str | None:
+def _extract_team_like(q_norm: str) -> Optional[str]:
     import re
     s = " " + (q_norm or "") + " "
 
@@ -115,7 +116,7 @@ def _extract_team_like(q_norm: str) -> str | None:
 
 
 
-def _parse_dt(dt: str | None):
+def _parse_dt(dt: Optional[str]):
     if not dt:
         return None
     try:
@@ -126,7 +127,7 @@ def _parse_dt(dt: str | None):
         return None
 
 
-async def _guess_current_iteration_path() -> str | None:
+async def _guess_current_iteration_path() -> Optional[str]:
     """Pick the current sprint by dates; else nearest sprint (past, then future)."""
     iters = await list_iterations(iteration_prefix=None, include_dates=True)
     if not isinstance(iters, list) or not iters:
@@ -150,7 +151,7 @@ async def _guess_current_iteration_path() -> str | None:
 
 async def try_tag_query(q_raw: str, q_norm: str):
     # gather tags (explicit syntax first)
-    tags: list[str] = []
+    tags: List[str] = []
 
     # tag "security", tagged as 'security'
     for m in re.finditer(r"(?:\btagged\s+as\b|\btagged\b|\btag\b)\s*(?:'([^']+)'|\"([^\"]+)\")", q_norm, re.I):
@@ -174,7 +175,7 @@ async def try_tag_query(q_raw: str, q_norm: str):
 
     # de-dupe (case-insensitive), cap by TAG_MAX
     seen_ci = set()
-    dedup: list[str] = []
+    dedup: List[str] = []
     for t in tags:
         key = t.lower()
         if key not in seen_ci:
@@ -422,7 +423,7 @@ async def try_status_by_title_or_id(q_raw: str, q_norm: str):
         elif re.search(r"\btask\b", q_norm, re.I):
             type_hint = "task"
 
-    def _norm_type_hint(th: str | None) -> str | None:
+    def _norm_type_hint(th: Optional[str]) -> Optional[str]:
         if not th:
             return None
         th = th.lower()
@@ -774,7 +775,7 @@ async def try_developer_count(q_raw: str, q_norm: str):
         it = extract_iteration(q_raw, default=None) or (await _guess_current_iteration_path())
 
     # Count unique assignees on any Issue/Task/Bug (include Done so we don't miss people)
-    names: list[str] = []
+    names: List[str] = []
     counts: Counter[str] = Counter()
 
     try:

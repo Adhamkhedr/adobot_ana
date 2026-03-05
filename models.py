@@ -1,6 +1,6 @@
 # models.py
 from pydantic import BaseModel
-from typing import Optional, Any, Dict
+from typing import Optional, Any, Dict, Union, List  # <-- Add List
 
 # ----------- Chat endpoint DTOs -----------
 
@@ -36,7 +36,7 @@ class Project(BaseModel):
 
 class ProjectsResponse(BaseModel):
     count: int
-    value: list[Project]
+    value: List[Project]  # <-- Changed
 
 
 # ----------- Tool execution result DTO (optional) -----------
@@ -47,7 +47,7 @@ class ToolResult(BaseModel):
     Keeps structure consistent for debugging/logging.
     """
     success: bool
-    data: Any | None = None
+    data: Optional[Any] = None  # <-- Changed
     error: Optional[str] = None
 
 

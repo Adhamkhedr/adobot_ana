@@ -61,7 +61,7 @@ Output rules:
 • Teams are OPTIONAL — if not provided, proceed with ALL teams and group by team.
 """
 
-app = FastAPI(title="ADO Chatbot — Phase 2")
+app = FastAPI(title="ADO Chatbot — Phase 2", root_path="/myapp")
 
 @app.get("/health", response_model=HealthResponse)
 def health():

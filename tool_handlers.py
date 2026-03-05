@@ -1,4 +1,4 @@
-from typing import List, Dict, Any, Optional, Sequence
+from typing import List, Dict, Any, Optional, Sequence, Tuple, Union
 from datetime import datetime, timedelta
 import os, base64
 import httpx
@@ -40,7 +40,7 @@ def _norm_team(s: str) -> str:
         s = s[:-5].strip()
     return s
 
-async def _find_team_in_project(project: str, team_like: str) -> dict | None:
+async def _find_team_in_project(project: str, team_like: str) -> Optional[dict]:
     """
     Return the team object (has 'id' and 'name') that best matches team_like
     within the given project. Prefers exact case-insensitive match, then
@@ -63,7 +63,7 @@ async def _find_team_in_project(project: str, team_like: str) -> dict | None:
     contains = [t for t in teams if key and key in _norm_team(t.get("name", ""))]
     return contains[0] if contains else None
 
-async def _resolve_team_to_area(team_like: str) -> str | None:
+async def _resolve_team_to_area(team_like: str) -> Optional[str]:
     """
     Use the Team Settings API to discover the team's AreaPath scope.
     Tries defaultValue first; else first value (prefer includeChildren=True).
@@ -105,7 +105,7 @@ def _assignee_name(val):
     return val
 
 # Team/Area normalization
-async def _normalize_team_to_area_prefix(team_like: str | None) -> str | None:
+async def _normalize_team_to_area_prefix(team_like: Optional[str]) -> Optional[str]:
     if not team_like:
         return None
     s = (team_like or "").strip(" '\"\t\r\n")
@@ -196,7 +196,7 @@ async def find_items_by_description(
     iteration: Optional[str] = None,
     work_item_type: Optional[str] = None,
     limit: int = 50,
-) -> list[dict]:
+) -> List[dict]:
     """
     Search items whose Description contains a given text (case-insensitive).
     Implementation: broad WIQL by scope (team/iteration/type), then client-side
@@ -231,7 +231,7 @@ async def find_items_by_description(
     items = await ado.get_workitems(ids, fields)
 
     needle = (text or "").strip().lower()
-    out: list[dict] = []
+    out: List[dict] = []
     for it in items:
         f = (it.get("fields") or {})
         desc_txt = _html_to_text(f.get("System.Description")) if f.get("System.Description") else ""
@@ -307,7 +307,7 @@ def _ellipsize(s: str, limit: int = 600) -> str:
     return s[:cut].rstrip() + "…"
 
 
-async def _resolve_area_prefix(area_like: str) -> str | None:
+async def _resolve_area_prefix(area_like: str) -> Optional[str]:
     """
     Resolve a user-provided team/area hint to a full AreaPath.
     Accepts short leaf names (e.g., 'Mobile Team'), case-insensitive,
@@ -321,6 +321,7 @@ async def _resolve_area_prefix(area_like: str) -> str | None:
         "Content-Type": "application/json",
     }
 
+    
     url = f"{ADO_BASE}/{ADO_PROJECT}/_apis/wit/classificationnodes/areas"
     params = {"api-version": "7.0", "$depth": "10"}
 
@@ -457,7 +458,7 @@ async def list_work_items(
     ado = ADOClient()
 
     # ---- local helpers -----------------------------------------------------
-    def _state_list(s: Optional[str]) -> Optional[list[str]]:
+    def _state_list(s: Optional[str]) -> Optional[List[str]]:
         if not s:
             return None
         k = (s or "").strip().lower()
@@ -647,7 +648,7 @@ async def list_work_items(
 
 
 # add this near other small helpers (top of file with imports available)
-async def _pat_identity_for_filter() -> tuple[str | None, str | None]:
+async def _pat_identity_for_filter() -> Tuple[Optional[str], Optional[str]]:
     """
     Return (display_name, email) for the PAT owner, using connectionData + Graph.
     Either may be None depending on org settings.
@@ -914,7 +915,7 @@ async def _resolve_iteration(iteration: str) -> str:
             walk(c)
     walk(tree)
 
-    def _parse_iso_maybe_z(s: str | None):
+    def _parse_iso_maybe_z(s: Optional[str]):
         try:
             s = (s or "").strip()
             if not s:
@@ -1068,7 +1069,7 @@ async def list_iterations(iteration_prefix: Optional[str] = None, include_dates:
         tree = r.json() or {}
 
     # Build path -> (start, finish)
-    dates: Dict[str, tuple] = {}
+    dates: Dict[str, Tuple] = {}
 
     def walk(n: Dict[str, Any]):
         path = _clean_iter_path(n.get("path") or "")
@@ -1177,7 +1178,7 @@ async def count_work_items(
     project = os.environ["ADO_PROJECT"]
     ado = ADOClient()
 
-    def _state_list(s: Optional[str]) -> Optional[list[str]]:
+    def _state_list(s: Optional[str]) -> Optional[List[str]]:
         if not s:
             return None
         k = (s or "").strip().lower()
@@ -1192,7 +1193,7 @@ async def count_work_items(
             # in-progress-ish
             "doing": ["Doing", "In Progress"],
             "in progress": ["In Progress", "Doing"],
-            "in-progress": ["In Progress", "Doing"],
+            "in-flight": ["In Progress", "Doing"],
             "active": ["In Progress", "Doing"],
             "ongoing": ["In Progress", "Doing"],
             "wip": ["In Progress", "Doing"],
@@ -1790,12 +1791,12 @@ async def commit_vs_completed_for_iteration(iteration: str, teams: Optional[List
 
 async def top_blockers_in_iteration(
     iteration: str,
-    team: str | None = None,
+    team: Optional[str] = None,
     *,
     ado_base: str,
     project: str,
     headers: dict
-) -> list[dict]:
+) -> List[dict]:
     """
     Return items considered 'blocked' in a given iteration, grouped by team (AreaPath leaf).
     Detection cascade:
@@ -2129,7 +2130,7 @@ async def eta_for_feature(feature_id: int, iteration_velocity_hint: Optional[flo
 
 # === Forecast: When is feature/story expected to complete? ====================
 
-def _parse_iso_utc(s: str | None):
+def _parse_iso_utc(s: Optional[str]):
     try:
         s = (s or "").strip()
         if not s:
@@ -2140,7 +2141,7 @@ def _parse_iso_utc(s: str | None):
     except Exception:
         return None
 
-async def _iteration_finish_date(iteration_like: str | None):
+async def _iteration_finish_date(iteration_like: Optional[str]):
     """
     Return (iteration_path, finish_dt) for a short or full iteration name.
     finish_dt is a naive datetime (UTC-like) or None if not found.
@@ -2161,7 +2162,7 @@ async def _iteration_finish_date(iteration_like: str | None):
         fin_dt = fin_dt + timedelta(days=1) - timedelta(seconds=1)
     return it_path, fin_dt
 
-async def forecast_feature_completion(feature_like: int | str):
+async def forecast_feature_completion(feature_like: Union[int, str]):
     """
     Forecast completion for a single feature/story:
     - Base forecast = latest sprint end date across the item and all true children.
@@ -2198,8 +2199,8 @@ async def forecast_feature_completion(feature_like: int | str):
         return {"error": f"Work item {wid} not found."}
     relations = rel_payload[0].get("relations") or []
 
-    child_ids: list[int] = []
-    predecessor_ids: list[int] = []
+    child_ids: List[int] = []
+    predecessor_ids: List[int] = []
     for rel in relations:
         rtype = (rel.get("rel") or "").lower()
         urlref = rel.get("url") or ""
@@ -2234,7 +2235,7 @@ async def forecast_feature_completion(feature_like: int | str):
     items = await ado.get_workitems(all_ids, want_fields)
 
     # Index by ID
-    f_by_id: dict[int, dict] = {}
+    f_by_id: Dict[int, dict] = {}
     for it in items:
         f = (it.get("fields") or {})
         if "System.Id" in f:
@@ -2351,7 +2352,7 @@ async def stories_per_developer_in_iteration(iteration: str, team: Optional[str]
 
 ASYNC_TIMEOUT = 30
 
-async def _resolve_current_iteration_path(project: str, team: str | None, ado_base: str, headers: dict):
+async def _resolve_current_iteration_path(project: str, team: Optional[str], ado_base: str, headers: dict):
     # 1) pick a team: use given team or the project’s default team via projects API
     chosen_team = team
     if not chosen_team:
@@ -2374,20 +2375,20 @@ async def _resolve_current_iteration_path(project: str, team: str | None, ado_ba
             raise RuntimeError(f"No current iteration for team '{chosen_team}'.")
         return items[0]["path"]  # e.g., "Chatbot\\Release 1\\Sprint 2"
 
-def _looks_like_current(hint: str | None) -> bool:
+def _looks_like_current(hint: Optional[str]) -> bool:
     if hint is None: return True
     t = hint.strip().lower()
     return t in {"@current", "current", "this sprint", "current sprint"}
 
 async def stories_not_updated_since(
-    iteration: str | None,
+    iteration: Optional[str],
     older_than_days: int = 3,
-    team: str | None = None,
+    team: Optional[str] = None,
     *,
     ado_base: str,
     project: str,
     headers: dict
-) -> list[dict]:
+) -> List[dict]:
     """
     Issues (user stories) in Doing/In Progress that haven't changed in N+ days.
     Uses a concrete IterationPath (no @current macro); if iteration hints "current",
@@ -2528,7 +2529,7 @@ async def stories_without_estimates(area_prefix: Optional[str] = None, iteration
 async def unassigned_high_priority_stories(
     iteration: Optional[str] = None,
     area_prefix: Optional[str] = None,
-) -> list[dict]:
+) -> List[dict]:
     """
     High-priority (Priority = 1) user stories that are *unassigned*.
     - Supports both 'Issue' (Basic) and 'User Story' (Agile).
@@ -2579,13 +2580,12 @@ async def unassigned_high_priority_stories(
         f = (it.get("fields") or {})
         rows.append({
             "id": f.get("System.Id"),
-            "type": f.get("System.WorkItemType"),
             "title": f.get("System.Title"),
+            "priority": f.get("Microsoft.VSTS.Common.Priority"),
             "state": f.get("System.State"),
             "assignee": f.get("System.AssignedTo") or "—",
             "area": f.get("System.AreaPath"),
             "iteration": f.get("System.IterationPath"),
-            "priority": f.get("Microsoft.VSTS.Common.Priority"),
             "story_points": f.get("Microsoft.VSTS.Scheduling.StoryPoints"),
         })
 
@@ -2599,7 +2599,7 @@ async def high_priority_stories(
     iteration: Optional[str] = None,
     area_prefix: Optional[str] = None,
     assignee: Optional[str] = None,
-) -> list[dict]:
+) -> List[dict]:
     """
     Return user stories (Issues/User Story) with Priority = 1.
     Optional filters:
@@ -2655,8 +2655,8 @@ async def high_priority_stories(
         f = (it.get("fields") or {})
         rows.append({
             "id": f.get("System.Id"),
-            "type": f.get("System.WorkItemType"),
             "title": f.get("System.Title"),
+            "type": f.get("System.WorkItemType"),
             "state": f.get("System.State"),
             "assignee": f.get("System.AssignedTo") or "—",
             "area": f.get("System.AreaPath"),
@@ -2770,8 +2770,8 @@ async def items_stuck_in_phase(
             "title": f.get("System.Title"),
             "state": f.get("System.State"),
             "assignee": assignee or "—",
-            "area": f.get("System.AreaPath"),
             "iteration": f.get("System.IterationPath"),
+            "area": f.get("System.AreaPath"),
             "age_days": older_than_days,
         })
     return out
@@ -2955,8 +2955,8 @@ async def feature_or_epic_status(
     me_rel = items[0]  # contains relations
 
     # ---------- Split relations by direction ----------
-    child_ids: list[int] = []
-    parent_ids: list[int] = []
+    child_ids: List[int] = []
+    parent_ids: List[int] = []
 
     for rel in me_rel.get("relations") or []:
         reltype = (rel.get("rel") or "").lower()
@@ -2969,6 +2969,8 @@ async def feature_or_epic_status(
         if reltype == "system.linktypes.hierarchy-forward":
             child_ids.append(wid)      # true children
         elif reltype == "system.linktypes.hierarchy-reverse":
+            parent_ids.append(wid)     # true parents
+
             parent_ids.append(wid)     # true parents
 
     # Fallback to WIQL on System.Parent if relations didn’t contain children

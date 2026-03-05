@@ -1,4 +1,4 @@
-from typing import Any, Dict
+from typing import Any, Dict, Optional 
 import re
 
 # Core handlers
@@ -91,7 +91,7 @@ def _mentions_items(text: str) -> bool:
         "tickets", "tasks", "bugs", "bug", "issues", "issue",
     ))
 
-def _extract_team(text: str) -> str | None:
+def _extract_team(text: str) -> Optional[str]:
     s = text or ""
     for pat in (
         r"\bfor\s+(.+?)\s+team\b",
@@ -105,7 +105,7 @@ def _extract_team(text: str) -> str | None:
             return m.group(1).strip(" .,:;")
     return None
 
-def _extract_iteration(text: str) -> str | None:
+def _extract_iteration(text: str) -> Optional[str]:
     m = re.search(r"\b(sprint|iteration)\s+(\d+)\b", text, flags=re.IGNORECASE)
     if m:
         return f"Sprint {m.group(2)}"
@@ -137,7 +137,7 @@ def _wants_excluding_closed(text: str) -> bool:
     ])
 
 # “only …” → force an exact state (wins over include/exclude)
-def _wants_only_state(text: str) -> str | None:
+def _wants_only_state(text: str) -> Optional[str]:
     """
     Infer an explicit single-state ask.
     Returns: "Done", "Doing", "To Do", or None.
@@ -253,7 +253,7 @@ def _wants_missing_description(text: str) -> bool:
         "without description", "no description", "empty description", "missing description", "blank description"
     ])
 
-def _extract_description_contains(text: str) -> str | None:
+def _extract_description_contains(text: str) -> Optional[str]:
     s = text or ""
     # description contains "..."
     m = re.search(r"description\s+(?:contains|has|with|including)\s+['\"]([^'\"]+)['\"]", s, re.IGNORECASE)

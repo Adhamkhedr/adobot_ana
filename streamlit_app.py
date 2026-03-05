@@ -144,7 +144,8 @@ with st.sidebar:
     st.session_state.ado_project = st.text_input(
         "Project (ADO_PROJECT) — optional",
         value=st.session_state.ado_project,
-        placeholder="e.g., Chatbot",
+        placeholder="e"
+        ".g., Chatbot",
         help="Exact project name as it appears in ADO.",
     )
     st.session_state.ado_pat = st.text_input(

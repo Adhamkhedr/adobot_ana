@@ -3,7 +3,7 @@ import os
 import re
 import base64
 from contextlib import contextmanager
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 from fastapi import HTTPException
@@ -22,7 +22,7 @@ async def http_request(
     timeout: float = DEFAULT_TIMEOUT,
     raise_http_exception: bool = True,
 ) -> httpx.Response:
-    async with httpx.AsyncClient(timeout=timeout) as http:
+    async with httpx.AsyncClient(timeout=timeout, verify=False) as http:  # <-- disable SSL verification
         resp = await http.request(
             method.upper(), url, headers=headers, params=params, json=json,
         )
@@ -69,7 +69,7 @@ def normalize_terms(text: str) -> str:
         return text
 
     # find quoted ranges
-    quoted: list[tuple[int,int]] = []
+    quoted: List[Tuple[int, int]] = []
     i, n, q = 0, len(text), None
     start = None
     while i < n:
