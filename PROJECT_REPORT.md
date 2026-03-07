@@ -196,21 +196,32 @@ Epic
 
 ### Work Item Fields
 
-Every work item has fields. The important ones:
+Every work item in ADO is like a form with multiple fields — think of it like a Jira ticket that has a name, a status, who it's assigned to, etc. Not every type shares the same fields — each type has its own set, some shared and some unique.
+
+**Fields shared across all types:**
 
 | Field | What it means | ADO internal name |
 |---|---|---|
-| Title | The name of the work item | `System.Title` |
-| State | Current status: To Do / Doing / Done | `System.State` |
-| Assigned To | Who owns it | `System.AssignedTo` |
-| Story Points | Effort estimate (numbers like 1, 2, 3, 5, 8) | `Microsoft.VSTS.Scheduling.StoryPoints` |
-| Priority | 1 = highest, 4 = lowest | `Microsoft.VSTS.Common.Priority` |
-| Iteration Path | Which sprint it belongs to | `System.IterationPath` |
-| Area Path | Which team/area it belongs to | `System.AreaPath` |
-| Tags | Free-text labels (e.g., "blocked; backend") | `System.Tags` |
-| Description | Rich HTML description of the work | `System.Description` |
+| Title | Just the name of the work item — e.g. "Fix login bug" or "Build PayPal integration" | `System.Title` |
+| State | Where this item is in the workflow — To Do = not started, Doing = in progress, Done = finished | `System.State` |
+| Assigned To | Which developer owns this item | `System.AssignedTo` |
+| Priority | How urgent this item is — 1 = most urgent, 4 = least urgent | `Microsoft.VSTS.Common.Priority` |
+| Iteration Path | Which sprint this item belongs to | `System.IterationPath` |
+| Area Path | Which team this item belongs to | `System.AreaPath` |
+| Tags | Free labels you stick on items like hashtags — e.g. "blocked", "backend", "urgent". Stored as a semicolon-separated string | `System.Tags` |
+| Description | A detailed explanation of the work, stored as rich HTML (like a Word document with formatting) | `System.Description` |
 
-ADO uses long internal reference names for fields (e.g., `Microsoft.VSTS.Scheduling.StoryPoints`) — you can't just say "StoryPoints" in a query, you need the full name.
+**Fields unique to specific types:**
+
+| Field | What it means | Only on |
+|---|---|---|
+| Story Points | A number representing how much effort this item takes. Not hours — it's a relative scale: 1 = tiny, 5 = medium, 13 = very large. Teams use this to measure velocity | Issue/User Story only |
+| Original Estimate / Remaining Work / Completed Work | Actual hours tracking — how long was planned, how much is left, how much is done | Task only |
+| Effort | Similar to story points but at the Feature level | Feature only |
+
+**Why each type has different fields:** An Epic is too big to estimate in story points — its size is understood by adding up the story points of all its child Issues. A Task doesn't use story points because you track tasks in actual hours. This is why `field_map.py` in the code defines a separate field list for each type (`EPIC_ATTR`, `FEATURE_ATTR`, `USER_STORY_ATTR`, `TASK_ATTR`, `BUG_ATTR`) — so when the code fetches a work item it knows exactly which fields to request based on the type.
+
+**Why the long internal names:** ADO stores fields with long reference names like `Microsoft.VSTS.Scheduling.StoryPoints` instead of just "Story Points". When the code writes a WIQL query it must use these exact internal names — you can't just say "StoryPoints". That's what `field_map.py` does — it maps the human-friendly label to the internal name so the code always uses the right one.
 
 ### Sprints (Iterations)
 
