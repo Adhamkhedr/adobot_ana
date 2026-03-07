@@ -270,7 +270,7 @@ WHERE [System.TeamProject] = @project
 ORDER BY [System.Id] ASC
 ```
 
-This returns IDs of all unassigned P1 Issues in Sprint 2. WIQL only returns IDs — you then make a second API call to fetch the actual field data for those IDs. That two-step pattern (WIQL → IDs → batch fetch) is used everywhere in `tool_handlers.py`.
+This returns IDs of all unassigned P1 Issues in Sprint 2. WIQL only returns IDs — not the actual data. So if the query matches 5 work items, ADO sends back `[101, 102, 103, 104, 105]`. Nothing else. Then the code makes a second API call saying "give me the full details for items 101, 102, 103, 104, 105" — title, state, assignee, tags etc. Every single tool in `tool_handlers.py` follows this same two-step pattern: WIQL query → get IDs → batch fetch → get actual data.
 
 ### Story Points
 
