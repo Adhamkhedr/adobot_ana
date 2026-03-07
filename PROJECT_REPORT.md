@@ -650,7 +650,7 @@ A debug mode (`ADO_DEBUG_CARRYOVER=1`) attaches diagnostic information (ASOF tim
 
 ### Azure OpenAI Configuration
 
-The system uses Azure OpenAI rather than the public OpenAI API. Azure OpenAI runs the same GPT models but through a private Azure-hosted endpoint, satisfying enterprise data residency requirements.
+The system uses Azure OpenAI rather than the public OpenAI API. The reason is data privacy — e& (the client) already runs Azure DevOps on Microsoft Azure infrastructure. If we used the public OpenAI API, every question the user asks would send internal company data (sprint names, team names, work item details) to OpenAI's external servers, which violates enterprise data privacy and compliance requirements. Azure OpenAI runs the exact same GPT models but hosted privately within the company's own Azure environment, meaning the data never leaves their infrastructure at all. Everything stays within Azure — ADO data goes to Azure OpenAI, the answer comes back, nothing touches OpenAI's public servers.
 
 Four environment variables configure the LLM:
 - `OPENAI_ENDPOINT` — the Azure resource URL (e.g., `https://my-openai.openai.azure.com`)
