@@ -444,6 +444,16 @@ This is called **function calling** (or tool calling) — GPT doesn't write free
 
 **Post-processing avoids a second LLM call:** After a tool runs, a post-processor checks if it can format the result deterministically as a markdown table. If yes, it returns immediately without calling GPT again. This covers 34 of the 37 tools. Three tools have data that's too variable to format with a fixed template — those fall through to a second GPT call to generate the prose answer.
 
+### How to Explain the Two Strategies in an Interview
+
+"The system has two strategies for answering a question — a fast one and an AI one.
+
+The fast one is called the heuristics layer. Before the system even touches the AI, it runs the question through 13 pattern-matching functions. Each one checks: does this question match my pattern? For example, one checks if the question contains words like 'blocker' or 'blocked' and also 'by team' — if yes, it handles it directly. It builds a WIQL query and sends it to Azure DevOps. Now here's something important about how ADO's API works — the WIQL query doesn't return the actual data, it only returns a list of IDs. So if the query matches 5 work items, ADO just sends back something like [101, 102, 103, 104, 105]. Then the code makes a second API call with those IDs to fetch the full details — title, state, assignee, priority, and so on. Then it formats that data as a markdown table and returns the answer. No AI involved at all. The reason I built this is that the most common questions teams ask — sprint status, blockers, velocity — are predictable. An AI call takes 5 to 10 seconds and costs money per token. Pattern matching is instant, free, and always gives the exact same answer for the same question.
+
+If none of the 13 patterns match, the question goes to the AI layer. I use Azure OpenAI — specifically GPT with function calling. I defined 37 tools, where each tool represents one thing the system can do, like 'get velocity by team' or 'find items assigned to a person'. I send the user's question to GPT along with all 37 tool definitions, and GPT's job is not to answer the question — its job is to decide which tool to use and what arguments to pass. So GPT returns something like 'use this tool, with this sprint, for this team.' Then my code executes that tool — and same as the heuristic path, it does the two ADO API calls: first WIQL to get the IDs, then a batch fetch to get the full data. Once that data comes back, in most cases I format it as a markdown table in Python without calling GPT again. Only for 3 of the 37 tools do I need a second GPT call to generate a prose answer.
+
+The reason I use Azure OpenAI specifically instead of the public OpenAI API is data privacy. The company's Azure DevOps data — team names, sprint details, work item content — is internal business data. If I used the public API it would leave the company's infrastructure and go to OpenAI's servers. Azure OpenAI runs the exact same GPT model but hosted privately inside the company's own Azure environment, so the data never leaves their infrastructure."
+
 ---
 
 ## 8. Key Design Decisions
