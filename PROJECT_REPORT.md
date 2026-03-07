@@ -186,7 +186,7 @@ Epic
 
 - **Epic** — a large, long-term goal (e.g., "Build Payment System")
 - **Feature** — a chunk of an Epic (e.g., "PayPal Integration")
-- **Issue** — a single user-facing piece of work, what most people call a "User Story" (e.g., "As a user I can pay with PayPal")
+- **Issue** — a single user-facing piece of work, what most people call a "User Story". A user story is a requirement written from the user's perspective using the format "As a user, I can [do something]" — for example "As a user, I can pay with PayPal at checkout." The reason it's written this way is to keep the focus on what the user actually needs rather than the technical implementation. One Feature is made up of multiple Issues/User Stories.
 - **Task** — a technical sub-task under an Issue (e.g., "Write PayPal API integration")
 - **Bug** — a defect, sits at the same level as Issue
 
