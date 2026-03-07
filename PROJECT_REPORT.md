@@ -24,7 +24,7 @@ This project is an AI-powered chatbot that gives development teams a natural lan
 
 The system is built as a **FastAPI backend** that combines two processing strategies: a fast pattern-matching layer (heuristics) for common questions, and an **Azure OpenAI GPT model** (function calling) for everything else. Both strategies fetch real live data from the **Azure DevOps REST API**. A **Streamlit frontend** provides the chat interface.
 
-The chatbot supports approximately **35 distinct query types** spanning sprint health, velocity tracking, blocker detection, feature forecasting, backlog hygiene, assignments, descriptions, and more. Every answer is backed by real ADO data — nothing is fabricated.
+The chatbot supports **37 distinct query types** spanning sprint health, velocity tracking, blocker detection, feature forecasting, backlog hygiene, assignments, descriptions, and more. Every answer is backed by real ADO data — nothing is fabricated.
 
 ---
 
@@ -199,7 +199,7 @@ High priority means `Microsoft.VSTS.Common.Priority = 1` in ADO. The system unde
     │                                            │
     │  Round 1: POST to Azure OpenAI             │
     │    - System prompt (project context)        │
-    │    - All 35 tool schemas (TOOLS list)       │
+    │    - All 37 tool schemas (TOOLS list)       │
     │    - User message (normalized)              │
     │    → GPT returns: tool_name + args          │
     │                                            │
@@ -221,7 +221,7 @@ High priority means `Microsoft.VSTS.Common.Priority = 1` in ADO. The system unde
            │
            ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│              tool_handlers.py (~35 handler functions)           │
+│              tool_handlers.py (~37 handler functions)           │
 │                                                                  │
 │  Each handler:                                                   │
 │    1. Reads credentials from os.environ                         │
@@ -309,7 +309,7 @@ Steps 1–3 same as above. No heuristic matches.
 **Step 4 — Round 1: GPT selects a tool**
 The system sends to Azure OpenAI:
 - System prompt (context: organization uses "Issue" not "User Story", work item hierarchy, etc.)
-- All 35 tool schemas
+- All 37 tool schemas
 - User message: "What epics have unresolved dependencies in Sprint 1?"
 
 GPT responds:
@@ -379,7 +379,7 @@ Heuristics are pattern-matching functions that bypass the LLM entirely. They use
 
 For queries that don't match any heuristic, the system uses GPT with the OpenAI function-calling API.
 
-The `TOOLS` list in `tools_schema.py` contains 35 OpenAI-compatible function definitions. Each definition has:
+The `TOOLS` list in `tools_schema.py` contains 37 OpenAI-compatible function definitions. Each definition has:
 - A name (maps directly to a Python function)
 - A description (GPT reads this to decide which tool to pick)
 - A parameters schema (GPT fills these in from the user's question)
@@ -394,7 +394,7 @@ GPT reads the question and the tool list, then returns a structured tool call �
 - For `carried_over_between_sprints`, it tries strict mode first (ASOF snapshot), then falls back to loose mode automatically
 - All work item type arguments are normalized through `TYPE_ALIASES` before reaching handlers
 
-**Post-processing avoids the second LLM call:** After tool execution, `maybe_postprocess()` checks if a deterministic formatter exists for the called tool. If yes, it renders the result directly as a markdown table — no second API call. This covers all 35 tools. The second LLM call only happens when no post-processor applies (e.g., for truly free-form questions where prose synthesis is genuinely needed).
+**Post-processing avoids the second LLM call:** After tool execution, `maybe_postprocess()` checks if a deterministic formatter exists for the called tool. If yes, it renders the result directly as a markdown table — no second API call. This covers 34 of the 37 tools. Three tools have no postprocessor and always fall through to the second LLM call: `get_sprint_velocity_by_team` (the alias), `items_stuck_in_phase`, and `find_work_items_by_title`.
 
 ---
 
@@ -661,7 +661,7 @@ Rich ETA forecast:
 Alias that calls `forecast_feature_completion()` with a title string.
 
 **`eta_for_feature(feature_id, iteration_velocity_hint)`**
-Simple SP-based calculation: fetches feature and its children, sums total SP and done SP, divides remaining SP by the provided velocity hint. Returns sprints_needed estimate. Less rich than `forecast_feature_completion`.
+Simple SP-based calculation: fetches feature and its children, sums total SP and done SP, divides remaining SP by the provided velocity hint. Returns sprints_needed estimate. Less rich than `forecast_feature_completion`. **Known bug: this tool exists in the schema and has an implementation in `tool_handlers.py`, but is missing from `tool_dispatch.py`'s `_DISPATCH` dict — if the LLM picks it, it will fail with "Unknown tool" error.**
 
 ### People & Teams
 
@@ -825,7 +825,7 @@ Tag configuration via environment variables:
 
 ### `tool_dispatch.py` (416 lines) — Smart Routing Layer
 
-The `_DISPATCH` dict maps all 35 tool name strings to their handler functions.
+The `_DISPATCH` dict maps tool name strings to their handler functions. Note: `eta_for_feature` is defined in `tools_schema.py` and implemented in `tool_handlers.py` but is **missing from `_DISPATCH`** — if the LLM picks it, `execute_tool()` returns `{"error": "Unknown tool: eta_for_feature"}`. This is a known bug.
 
 The `execute_tool()` function is the main entry point. It handles:
 - `count_work_items` → if user clearly wants items, reroutes to `list_work_items`
@@ -883,11 +883,11 @@ The largest file. Contains every handler function plus a large set of internal h
 
 ### `tools_schema.py` (653 lines) — LLM Function Definitions
 
-The `TOOLS` list: 35 OpenAI-compatible function schema objects. Each is a JSON Schema definition that tells GPT what the function does and what parameters it accepts. GPT reads these descriptions to decide which tool to call.
+The `TOOLS` list: 37 OpenAI-compatible function schema objects. Each is a JSON Schema definition that tells GPT what the function does and what parameters it accepts. GPT reads these descriptions to decide which tool to call.
 
 ### `postprocess.py` (483 lines) — Formatting Layer
 
-`maybe_postprocess(tool_calls, messages, q_raw, q_norm)` pattern-matches on the last tool name and formats the tool's output as markdown. Covers all 35 tools.
+`maybe_postprocess(tool_calls, messages, q_raw, q_norm)` pattern-matches on the last tool name and formats the tool's output as markdown. Covers 34 of 37 tools — `get_sprint_velocity_by_team`, `items_stuck_in_phase`, and `find_work_items_by_title` have no formatter and fall through to the second LLM call.
 
 `_md_table(headers, rows)` — generates GitHub-style markdown tables from list of dicts.
 
