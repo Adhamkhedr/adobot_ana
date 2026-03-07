@@ -5,16 +5,17 @@
 1. [Executive Summary](#1-executive-summary)
 2. [Business Context & Motivation](#2-business-context--motivation)
 3. [What the System Can Answer](#3-what-the-system-can-answer)
-4. [Solution Architecture](#4-solution-architecture)
-5. [How a Request Flows End-to-End](#5-how-a-request-flows-end-to-end)
-6. [The Two Processing Layers](#6-the-two-processing-layers)
-7. [Azure DevOps Integration Deep Dive](#7-azure-devops-integration-deep-dive)
-8. [LLM Integration & Tool Calling](#8-llm-integration--tool-calling)
-9. [Every Tool Explained](#9-every-tool-explained)
-10. [Key Technical Decisions](#10-key-technical-decisions)
-11. [File-by-File Breakdown](#11-file-by-file-breakdown)
-12. [Limitations & Honest Assessment](#12-limitations--honest-assessment)
-13. [Future Enhancements](#13-future-enhancements)
+4. [Azure DevOps Concepts You Need to Know](#4-azure-devops-concepts-you-need-to-know)
+5. [Solution Architecture](#5-solution-architecture)
+6. [How a Request Flows End-to-End](#6-how-a-request-flows-end-to-end)
+7. [The Two Processing Layers](#7-the-two-processing-layers)
+8. [Azure DevOps Integration Deep Dive](#8-azure-devops-integration-deep-dive)
+9. [LLM Integration & Tool Calling](#9-llm-integration--tool-calling)
+10. [Every Tool Explained](#10-every-tool-explained)
+11. [Key Technical Decisions](#11-key-technical-decisions)
+12. [File-by-File Breakdown](#12-file-by-file-breakdown)
+13. [Limitations & Honest Assessment](#13-limitations--honest-assessment)
+14. [Future Enhancements](#14-future-enhancements)
 
 ---
 
@@ -160,6 +161,113 @@ High priority means `Microsoft.VSTS.Common.Priority = 1` in ADO. The system unde
 | "What sprints are defined?" | `list_iterations` |
 | "What area paths exist?" | `list_areas` |
 | "How many open issues are there in Sprint 2?" | `count_work_items` |
+
+---
+
+## 4. Azure DevOps Concepts You Need to Know
+
+Before understanding how the chatbot works, you need to understand what Azure DevOps is and how it organizes data — because everything the chatbot queries comes from these concepts.
+
+### What Is Azure DevOps?
+
+Azure DevOps (ADO) is Microsoft's project management platform — think of it as Microsoft's version of Jira. Teams use it to plan work, track progress, and manage sprints. It stores all work as **work items** (tasks, bugs, stories, etc.) and exposes everything through a REST API.
+
+### Work Item Types — The Hierarchy
+
+ADO organizes work into a hierarchy. In this project's organization specifically:
+
+```
+Epic
+  └── Feature
+        └── Issue  (called "User Story" in standard ADO, but renamed "Issue" here)
+              └── Task
+              └── Bug
+```
+
+- **Epic** — a large, long-term goal (e.g., "Build Payment System")
+- **Feature** — a chunk of an Epic (e.g., "PayPal Integration")
+- **Issue** — a single user-facing piece of work, what most people call a "User Story" (e.g., "As a user I can pay with PayPal")
+- **Task** — a technical sub-task under an Issue (e.g., "Write PayPal API integration")
+- **Bug** — a defect, sits at the same level as Issue
+
+**Why this matters:** The organization this chatbot was built for renamed "User Story" to "Issue" in their ADO process template. So any WIQL query that uses `WorkItemType = 'User Story'` returns zero results — you must use `WorkItemType = 'Issue'`. The entire system is built around this normalization.
+
+### Work Item Fields
+
+Every work item has fields. The important ones:
+
+| Field | What it means | ADO internal name |
+|---|---|---|
+| Title | The name of the work item | `System.Title` |
+| State | Current status: To Do / Doing / Done | `System.State` |
+| Assigned To | Who owns it | `System.AssignedTo` |
+| Story Points | Effort estimate (numbers like 1, 2, 3, 5, 8) | `Microsoft.VSTS.Scheduling.StoryPoints` |
+| Priority | 1 = highest, 4 = lowest | `Microsoft.VSTS.Common.Priority` |
+| Iteration Path | Which sprint it belongs to | `System.IterationPath` |
+| Area Path | Which team/area it belongs to | `System.AreaPath` |
+| Tags | Free-text labels (e.g., "blocked; backend") | `System.Tags` |
+| Description | Rich HTML description of the work | `System.Description` |
+
+ADO uses long internal reference names for fields (e.g., `Microsoft.VSTS.Scheduling.StoryPoints`) — you can't just say "StoryPoints" in a query, you need the full name.
+
+### Sprints (Iterations)
+
+A **sprint** is a fixed time period (usually 2 weeks) during which a team commits to completing a set of work items. In ADO, sprints are called **iterations** and are organized in a tree:
+
+```
+Chatbot
+  └── Release 1
+        └── Sprint 1
+        └── Sprint 2
+        └── Sprint 3
+  └── Release 2
+        └── Sprint 4
+```
+
+The full path of a sprint is called its **IterationPath** (e.g., `Chatbot\Release 1\Sprint 2`). When a user says "Sprint 2", the chatbot has to resolve that to the full path because WIQL requires the full path.
+
+### Teams and Area Paths
+
+ADO organizes teams using **Area Paths** — a tree structure that maps work items to teams. For example:
+
+```
+Chatbot
+  └── Payments Team
+  └── Frontend Team
+  └── Backend Team
+```
+
+A work item's `AreaPath` field tells you which team owns it. When a user asks "show me blockers for the Payments team", the chatbot has to:
+1. Look up the "Payments" team in ADO
+2. Find its AreaPath (e.g., `Chatbot\Payments Team`)
+3. Filter WIQL with `AreaPath UNDER 'Chatbot\Payments Team'`
+
+### WIQL — Work Item Query Language
+
+WIQL is SQL for Azure DevOps. Every query in this chatbot goes through WIQL. Example:
+
+```sql
+SELECT [System.Id]
+FROM WorkItems
+WHERE [System.TeamProject] = @project
+  AND [System.WorkItemType] = 'Issue'
+  AND [Microsoft.VSTS.Common.Priority] = 1
+  AND [System.AssignedTo] = ''
+  AND [System.IterationPath] UNDER 'Chatbot\Release 1\Sprint 2'
+ORDER BY [System.Id] ASC
+```
+
+This returns IDs of all unassigned P1 Issues in Sprint 2. WIQL only returns IDs — you then make a second API call to fetch the actual field data for those IDs. That two-step pattern (WIQL → IDs → batch fetch) is used everywhere in `tool_handlers.py`.
+
+### Velocity
+
+**Velocity** is an Agile metric = the total Story Points completed in a sprint. If your team committed to 30 SP in Sprint 2 and completed 24 SP, your velocity is 24 and your completion rate is 80%.
+
+The chatbot calculates velocity by querying: *sum of Story Points on Issues in state Done/Closed/Resolved within a given sprint*.
+
+### PAT — Personal Access Token
+
+The chatbot authenticates to ADO using a **PAT** (Personal Access Token). A PAT is like a password that grants API access. It's formatted as Basic Auth: empty username + PAT as password, Base64-encoded. The user provides their PAT in the Streamlit sidebar — they only see data their PAT has permission to access.
 
 ---
 
