@@ -190,6 +190,8 @@ Epic
 - **Task** — a technical sub-task under an Issue (e.g., "Write PayPal API integration")
 - **Bug** — a defect, sits at the same level as Issue
 
+**Why work items are organized this way:** Software projects are too big to manage as one flat list of tasks. You need levels so different people can look at the right level of detail for their role. Top management looks at Epics — big goals, are we on track for the quarter? Product owners look at Features — which features are done, which are in progress? Scrum masters and developers look at Issues and Tasks — what are we building this sprint, who owns what? If everything was just a flat list of thousands of tasks, a manager trying to understand delivery progress would be completely lost. The hierarchy lets each person zoom in to the level they care about.
+
 **Why this matters:** The organization this chatbot was built for renamed "User Story" to "Issue" in their ADO process template. So any WIQL query that uses `WorkItemType = 'User Story'` returns zero results — you must use `WorkItemType = 'Issue'`. The entire system is built around this normalization.
 
 ### Work Item Fields
