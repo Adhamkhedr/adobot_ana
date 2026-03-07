@@ -4,6 +4,11 @@ from typing import Optional, Any, Dict, Union, List  # <-- Add List
 
 # ----------- Chat endpoint DTOs -----------
 
+class ChatMessage(BaseModel):
+    role: str   # "user" or "assistant"
+    content: str
+
+
 class ChatRequest(BaseModel):
     """
     Request body for /chat
@@ -12,6 +17,7 @@ class ChatRequest(BaseModel):
     ado_base: Optional[str] = None
     ado_pat: Optional[str] = None
     ado_project: Optional[str] = None
+    history: List[ChatMessage] = []  # previous turns, oldest first
 
 
 class ChatResponse(BaseModel):

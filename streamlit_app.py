@@ -212,11 +212,18 @@ if prompt:
         with st.chat_message("assistant", avatar="🤖"):
             with st.spinner("Working on it…"):
                 try:
+                    # Build history from previous turns (exclude the message just appended)
+                    history = [
+                        {"role": m["role"], "content": m["content"]}
+                        for m in st.session_state.messages[:-1]  # exclude the current user message
+                        if m["role"] in ("user", "assistant")
+                    ]
                     payload = {
                         "user_message": prompt,
                         "ado_base": st.session_state.ado_base.strip(),
                         "ado_pat": st.session_state.ado_pat.strip(),
                         "ado_project": (st.session_state.ado_project.strip() or None),
+                        "history": history,
                     }
                     r = api_post(st.session_state.api_base, "/chat", payload, timeout=180)
                     elapsed_ms = int((time.time() - t0) * 1000)

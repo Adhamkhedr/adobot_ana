@@ -152,8 +152,11 @@ async def chat(req: ChatRequest):
             {"role": "system", "content":
              "Canonical work item types for WIQL: Epic, Feature, Issue, Task, Bug. "
              "Treat any 'User Story' phrasing as Issue; you may label it 'User Story' to the user."},
-            {"role": "user", "content": normalize_terms(q_raw)},
         ]
+        # Inject conversation history so GPT has context from previous turns
+        for h in req.history:
+            messages.append({"role": h.role, "content": h.content})
+        messages.append({"role": "user", "content": normalize_terms(q_raw)})
         body_first = {
             "messages": messages, "tools": TOOLS, "tool_choice": "auto",
             "temperature": 0, "top_p": 1, "presence_penalty": 0, "frequency_penalty": 0,
