@@ -286,7 +286,13 @@ The chatbot calculates velocity by querying: *sum of Story Points on Issues in s
 
 ### PAT — Personal Access Token
 
-The chatbot authenticates to ADO using a **PAT** (Personal Access Token). A PAT is like a password that grants API access. It's formatted as Basic Auth: empty username + PAT as password, Base64-encoded. The user provides their PAT in the Streamlit sidebar — they only see data their PAT has permission to access.
+A PAT is a special password that lets code access ADO on your behalf. When you log into ADO normally, you use your username and password in a browser. But when code needs to access ADO, it can't do that — so instead you generate a PAT from your ADO account. It's a long random string that acts as your identity token.
+
+When the code makes an API call to ADO it has to attach the PAT in a specific format ADO requires — take an empty username + the PAT joined with a colon, encode that in Base64 (a way of converting text to a safe format for HTTP headers), and send it in the request header. This is called Basic Auth. You don't need to memorize this — just know that the PAT is how the code proves to ADO "I am allowed to access this data."
+
+**"They only see data their PAT has permission to access"** — if your PAT only has read access to one project, the chatbot can only return data from that project. The chatbot doesn't bypass any ADO permissions — it operates exactly within what your account is allowed to see.
+
+In the Streamlit UI there is a sidebar where the user pastes their PAT — that credential gets sent with every single ADO API call the chatbot makes.
 
 ---
 
