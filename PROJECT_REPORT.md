@@ -225,7 +225,7 @@ Every work item in ADO is like a form with multiple fields — think of it like 
 
 ### Sprints (Iterations)
 
-A **sprint** is a fixed time period (usually 2 weeks) during which a team commits to completing a set of work items. In ADO, sprints are called **iterations** and are organized in a tree:
+A **sprint** is a fixed period of time — usually 2 weeks — where a team says "in these 2 weeks we will finish these specific tasks." At the end of the sprint you check what got done and what didn't, then you start a new sprint. It's how Agile teams organize their work into manageable chunks instead of working on everything at once with no deadline. In ADO, sprints are called **iterations** and are organized in a tree:
 
 ```
 Chatbot
@@ -272,9 +272,15 @@ ORDER BY [System.Id] ASC
 
 This returns IDs of all unassigned P1 Issues in Sprint 2. WIQL only returns IDs — you then make a second API call to fetch the actual field data for those IDs. That two-step pattern (WIQL → IDs → batch fetch) is used everywhere in `tool_handlers.py`.
 
+### Story Points
+
+When a team is about to work on a user story, they estimate how hard it is using **story points** — not hours. So they might say "this feature is a 3" and "this other feature is an 8". The scale is relative — an 8 is roughly twice as hard as a 4. The reason teams use points instead of hours is because hours are unreliable — one developer might do something in 2 hours that takes another 6 hours. Points measure complexity, not time.
+
 ### Velocity
 
-**Velocity** is an Agile metric = the total Story Points completed in a sprint. If your team committed to 30 SP in Sprint 2 and completed 24 SP, your velocity is 24 and your completion rate is 80%.
+**Velocity** is how many story points a team completed in one sprint. If a team had user stories totaling 40 story points and they finished all of them, their velocity is 40. If next sprint they only finish 35 points worth, their velocity is 35. Over time you track this to understand how much work a team can realistically deliver per sprint.
+
+**Why velocity matters:** If a team consistently delivers 40 story points per sprint, and a feature has 120 story points of work remaining, you can forecast it will take roughly 3 more sprints to finish. That's exactly how the `forecast_feature_completion` tool works in this chatbot.
 
 The chatbot calculates velocity by querying: *sum of Story Points on Issues in state Done/Closed/Resolved within a given sprint*.
 
